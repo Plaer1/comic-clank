@@ -1,0 +1,60 @@
+"""Build Comic Clank: pipeline -> UFO -> fontmake (OTF + TTF).
+
+  uv run python scripts/build.py                 # all 30
+  uv run python scripts/build.py -f Sans -w Regular --upright
+  uv run python scripts/build.py --ufo-only      # skip fontmake
+"""
+import argparse
+import subprocess
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from pipeline import assemble, config as C, family  # noqa: E402
+
+UFO_DIR = ROOT / "build" / "ufo"
+FONT_DIR = ROOT / "build" / "fonts"
+
+
+def build_style(args):
+    families, weight, italic, ufo_only = args
+    done = []
+    for fam in families:
+        stem = C.file_stem(fam, weight, italic)
+        ufo = assemble.to_ufo(family.build(fam, weight, italic), fam, weight, italic)
+        path = UFO_DIR / f"{stem}.ufo"
+        ufo.save(path, overwrite=True)
+        if not ufo_only:
+            subprocess.check_call(
+                ["fontmake", "-u", str(path), "-o", "otf", "ttf", "--subroutinizer", "compreffor",
+                 "--output-dir", str(FONT_DIR / fam)],
+                stdout=subprocess.DEVNULL)
+        done.append(stem)
+    return done
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("-f", "--family", action="append", choices=list(C.FAMILIES))
+    ap.add_argument("-w", "--weight", action="append", choices=list(C.WEIGHTS))
+    ap.add_argument("--upright", action="store_true")
+    ap.add_argument("--italic", action="store_true")
+    ap.add_argument("--ufo-only", action="store_true")
+    ap.add_argument("-j", "--jobs", type=int, default=6)
+    a = ap.parse_args()
+    fams = a.family or list(C.FAMILIES)
+    styles = [(w, it) for w, it in C.STYLES
+              if (not a.weight or w in a.weight)
+              and not (a.upright and it) and not (a.italic and not it)]
+    UFO_DIR.mkdir(parents=True, exist_ok=True)
+    jobs = [(fams, w, it, a.ufo_only) for w, it in styles]  # one process per style: shares base cache
+    with ProcessPoolExecutor(max_workers=a.jobs) as ex:
+        for done in ex.map(build_style, jobs):
+            print("built", *done)
+
+
+if __name__ == "__main__":
+    main()

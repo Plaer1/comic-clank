@@ -1,0 +1,70 @@
+"""Family matrix and design knobs. One place for every number the stages share."""
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+UPSTREAM = ROOT / "sources" / "upstream"
+NEUE_DIR = UPSTREAM / "comic-neue"
+FIRA_VF = UPSTREAM / "fira-code" / "FiraCode-VF.ttf"
+OD_DIR = UPSTREAM / "opendyslexic"
+OVERRIDES = ROOT / "sources" / "overrides"  # hand-fixed glyphs, per family/style (optional)
+
+VERSION = (0, 1)
+UPM = 1000
+
+# Vertical metrics. Neue cap/x-height; line metrics follow Fira (scaled) so box drawing tiles.
+CAP = 670
+XH = 487
+ASCENT = 950
+DESCENT = -260
+FIRA_SCALE = 0.5  # Fira UPM 2000 -> 1000
+
+ITALIC_ANGLE = -12.0  # Neue's italic angle; Fira-derived glyphs are slanted to match
+MONO_ADV = 600
+
+# Measured Neue `l` stems per weight (S1 audit).
+NEUE_STEM = {"Light": 43, "Regular": 63, "Bold": 96}
+
+# Owner-approved look (mockup): Sans Regular = Neue + 3.5/side + 25% dyslexic dynamics.
+# Other weights keep the same ratio to their Neue stem.
+SANS_EMBOLDEN = {w: 3.5 * NEUE_STEM[w] / NEUE_STEM["Regular"] for w in NEUE_STEM}
+SANS_DYNAMICS = 0.25
+
+# Dyslexic: base embolden 8.5 at Regular, full dynamics.
+DYS_EMBOLDEN = {w: 8.5 * NEUE_STEM[w] / NEUE_STEM["Regular"] for w in NEUE_STEM}
+DYS_DYNAMICS = 1.0
+DYS_XH = 545  # x-height at dynamics strength 1.0
+
+WEIGHTS = {
+    # name: (OS/2 usWeightClass)
+    "Light": 300,
+    "Regular": 400,
+    "Bold": 700,
+}
+STYLES = [(w, it) for w in WEIGHTS for it in (False, True)]
+
+
+def stem(weight: str, dyslexic: bool = False) -> float:
+    """Target base stem (top/mid of `l`) before bottom weighting."""
+    emb = (DYS_EMBOLDEN if dyslexic else SANS_EMBOLDEN)[weight]
+    return NEUE_STEM[weight] + 2 * emb
+
+
+FAMILIES = {
+    # key: family name and switches. Owner-final names; don't change.
+    "Sans": dict(name="Comic Clank", mono=False, serif=False, dyslexic=False),
+    "Serif": dict(name="Comic Clank Serif", mono=False, serif=True, dyslexic=False),
+    "Mono": dict(name="Comic Clank Mono", mono=True, serif=False, dyslexic=False),
+    "Dyslexic": dict(name="Comic Clank Dyslexic", mono=False, serif=False, dyslexic=True),
+    "DyslexicMono": dict(name="Comic Clank Dyslexic Mono", mono=True, serif=False, dyslexic=True),
+}
+
+
+def style_name(weight: str, italic: bool) -> str:
+    if italic:
+        return "Italic" if weight == "Regular" else f"{weight} Italic"
+    return weight
+
+
+def file_stem(family: str, weight: str, italic: bool) -> str:
+    fam = FAMILIES[family]["name"].replace(" ", "")
+    return f"{fam}-{style_name(weight, italic).replace(' ', '')}"

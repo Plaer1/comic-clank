@@ -1,18 +1,16 @@
-STYLES := Sans Serif Mono Dyslexic
-UFOS := $(foreach s,$(STYLES),sources/ComicClank$(s)-Regular.ufo)
+.PHONY: build ufo check proof clean
 
-.PHONY: build sources clean
+build:
+	uv run python scripts/build.py
 
-# shortcut: cffsubr 0.4.0 crashes saving OTF ("AttributeError: charset"); retry default once glyphs exist or cffsubr updates.
-build: $(UFOS)
-	@for u in $(UFOS); do uv run fontmake -u $$u -o otf ttf --subroutinizer compreffor --output-dir build/$$(basename $$u .ufo) || exit 1; done
+ufo:
+	uv run python scripts/build.py --ufo-only
 
-# Only creates missing UFOs; never touches existing ones.
-sources:
-	uv run python scripts/init_sources.py
+check:
+	uv run pytest -q tests
 
-$(UFOS):
-	uv run python scripts/init_sources.py
+proof:
+	uv run python scripts/proof.py
 
 clean:
 	rm -rf build
