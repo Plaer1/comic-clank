@@ -47,7 +47,7 @@ def to_ufo(gs, family: str, weight: str, italic: bool) -> ufoLib2.Font:
         if not is_empty(g.path):
             g.path.draw(CubicPen(ug.getPen()))
     ufo.glyphOrder = [n for n in gs.order if n in gs]
-    ufo.kerning.update(gs.kerning)
+    ufo.kerning.update({tuple(k.lstrip("@") for k in pair): v for pair, v in gs.kerning.items()})
     ufo.groups.update({k.lstrip("@"): v for k, v in gs.groups.items()})
     ufo.features.text = gs.fea
     return ufo
