@@ -1,11 +1,12 @@
 """S10 checks on built fonts (build/fonts). Skips fonts that aren't built yet."""
+import os
 from pathlib import Path
 
 import pytest
 from fontTools.ttLib import TTFont
 
 ROOT = Path(__file__).resolve().parent.parent
-FONTS = sorted((ROOT / "build" / "fonts").glob("*/*.ttf"))
+FONTS = sorted((Path(os.environ.get("CC_BUILD_DIR", ROOT / "build")) / "fonts").glob("*/*.ttf"))
 UP = ROOT / "sources" / "upstream"
 
 

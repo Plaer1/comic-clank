@@ -5,6 +5,7 @@
   uv run python scripts/build.py --ufo-only      # skip fontmake
 """
 import argparse
+import os
 import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -15,8 +16,9 @@ sys.path.insert(0, str(ROOT))
 
 from pipeline import assemble, config as C, family  # noqa: E402
 
-UFO_DIR = ROOT / "build" / "ufo"
-FONT_DIR = ROOT / "build" / "fonts"
+BUILD = Path(os.environ.get("CC_BUILD_DIR", ROOT / "build"))  # per-worker build dirs avoid races
+UFO_DIR = BUILD / "ufo"
+FONT_DIR = BUILD / "fonts"
 
 
 def build_style(args):
