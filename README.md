@@ -25,4 +25,4 @@ Comic Clank builds on [Comic Neue](https://github.com/crozynski/comicneue) (OFL 
 
 ## License
 
-To be decided. If Comic Clank adapts Comic Neue, Fira Code or OpenDyslexic, OFL 1.1 requires the result to be OFL 1.1.
+SIL Open Font License 1.1. See [OFL.txt](OFL.txt) and [FONTLOG.txt](FONTLOG.txt).
