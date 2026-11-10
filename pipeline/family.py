@@ -45,4 +45,7 @@ def build(family: str, weight: str, is_italic: bool) -> GlyphSet:
     gs = mono.monospace(gs, weight, f["dyslexic"]) if f["mono"] else proportional.proportionalize(gs, family)
     if f["serif"]:
         gs = serif.serifize(gs, weight, is_italic)
-    return features.features_for(gs, family, weight, is_italic)
+    gs = features.features_for(gs, family, weight, is_italic)
+    if not f["mono"]:
+        gs = proportional.add_homoglyph_kerning(gs)  # after features_for: it replaces group lists
+    return gs
