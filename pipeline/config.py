@@ -65,6 +65,26 @@ FAMILIES = {
 SLAB = dict(xh=530, width=1.02, tighten=12, stem={"Light": 125, "Regular": 150, "Bold": 180})
 
 
+# Dyslexic keeps full strength (s=1) for x-height, base weight and tracking, but the owner
+# found its bottoms too heavy ("eggplant letters"): bands and top flare use these instead.
+DYS_BAND = 0.65  # bottom-band strength at s=1 (was 1.0)
+DYS_TOP = 0.40   # top-flare strength at s=1
+
+
+def band_s(s: float) -> float:
+    """Dynamics strength to use for the bottom bands."""
+    return DYS_BAND if s >= 1 else s
+
+
+def top_s(s: float) -> float:
+    """Dynamics strength to use for dynamics.top_flare."""
+    return DYS_TOP if s >= 1 else s
+
+
+# Clank eye glyphs (the Open Clank mark): baked outlines in sources/clank-eye/eye.json.
+EYE = {"clank.eye": 0xE100, "clank.eye.solid": 0xE101}
+
+
 def style_name(weight: str, italic: bool) -> str:
     if italic:
         return "Italic" if weight == "Regular" else f"{weight} Italic"

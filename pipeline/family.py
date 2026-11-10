@@ -1,7 +1,7 @@
 """Stage order for one font. Parent-owned; workers own the stage modules."""
 from functools import lru_cache
 
-from . import comicify, compose, config as C, dyslexic, features, italic, mono, proportional, sans, serif, slab
+from . import comicify, compose, config as C, dyslexic, eye, features, italic, mono, proportional, sans, serif, slab
 from .glyphs import GlyphSet
 
 
@@ -43,6 +43,7 @@ def build(family: str, weight: str, is_italic: bool) -> GlyphSet:
     if f.get("slab"):
         # Slab owns its sub-order (heavy transform, spacing, slabs); see pipeline/slab.py
         gs = slab.slabify(_base("Bold", is_italic, False, flat=True), family, weight, is_italic)
+        gs = eye.add_eye(gs, family, weight)
         gs = features.features_for(gs, family, "Bold", is_italic)
         return proportional.add_homoglyph_kerning(gs)
     gs = _base(weight, is_italic, f["dyslexic"])
@@ -51,6 +52,7 @@ def build(family: str, weight: str, is_italic: bool) -> GlyphSet:
     gs = mono.monospace(gs, weight, f["dyslexic"]) if f["mono"] else proportional.proportionalize(gs, family)
     if f["serif"]:
         gs = serif.serifize(gs, weight, is_italic)
+    gs = eye.add_eye(gs, family, weight)
     gs = features.features_for(gs, family, weight, is_italic)
     if not f["mono"]:
         gs = proportional.add_homoglyph_kerning(gs)  # after features_for: it replaces group lists
