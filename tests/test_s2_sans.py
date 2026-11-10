@@ -1,4 +1,5 @@
 """S2: Latin core weight targets and coverage, straight from latin_core (no font build)."""
+import math
 import sys
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # no package config; same as scripts/build.py
 
 from pipeline import compose, config as C, family, glyphs, sans
-from pipeline.geom import stem_widths
+from pipeline.geom import remap, stem_widths
 
 
 def core(w, it=False, dys=False):
@@ -58,7 +59,8 @@ def test_x_height_lift():
     gs = core("Regular", dys=True)
     xh = sans.xh_for(C.DYS_DYNAMICS)
     assert gs["x"].bounds[3] > xh                   # x rides up to the new x-height
-    assert gs["H"].bounds[3] < C.CAP + 30           # caps don't
+    for n in ("H", "C", "D", "X", "Z", "six", "four", "numbersign", "Ccedilla"):
+        assert gs[n].bounds[3] < glyphs.neue("Regular", False)[n].bounds[3] + 13, n  # caps, digits don't (only base 12.5)
     assert gs["hyphen"].bounds[3] < C.XH            # punctuation keeps its height
 
 
@@ -88,3 +90,26 @@ def test_band_profile_has_no_step():
     knots = sans.band_profile(1.0, C.DYS_XH)
     assert all(b[0] > a[0] for a, b in zip(knots, knots[1:]))
     assert knots[-1][1] == 0
+
+
+@pytest.mark.parametrize("w", list(C.WEIGHTS))
+@pytest.mark.parametrize("it", [False, True])
+@pytest.mark.parametrize("dys", [False, True])
+def test_no_glyph_loses_ink(w, it, dys):
+    """Guards against skia dropping or mis-winding contours: every glyph renders at least its
+    lifted input's area, and its winding agrees with its fill."""
+    s = C.DYS_DYNAMICS if dys else C.SANS_DYNAMICS
+    tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if it else 0.0
+    xh = sans.xh_for(s)
+    gs, ne = core(w, it, dys), glyphs.neue(w, it)
+    lost = []
+    for n, g in ne.items():
+        p = g.path
+        up = remap(p, lambda x, y: (x - y * tan, y)) if tan else p
+        if sans.lift_kind(g, up):  # the lift itself legitimately grows area; compare against it
+            p = sans.taller_x(up, xh)
+            p = remap(p, lambda x, y: (x + y * tan, y)) if tan else p
+        out = gs[n].path
+        if sans.ink(out) < 0.99 * sans.ink(p) or abs(out.area) > 1.01 * sans.ink(out):
+            lost.append(n)
+    assert not lost, lost[:10]

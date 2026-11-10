@@ -8,10 +8,12 @@ Contract:
     Glyphs keep Neue names and unicodes; origin="neue". Marks keep adv 0.
 
 Port of mockup dynamics(), generalised:
-  - band offsets (28/14 at s=1) and the +4*s base boost scale with the Neue stem
-    ratio of the weight, so Light stays light;
-  - x-height lift picks glyphs by outline (an ink top at XH), plus Unicode
-    lowercase letters without one (l, ß, ł), plus above-accents (shift only);
+  - band offsets (28/14 at s=1) scale with the Neue stem ratio of the weight, so
+    Light stays light; bands grow sideways only, tapered (see bottom_weight);
+  - x-height lift: Unicode lowercase letters (incl. accented, l, ß), plus glyphs whose
+    ink tops out at XH (< > ¿ ¡), plus above-accents (shift only). Caps and digits
+    never lift: an earlier "ink run ends at XH" test fired on C, X, 6 diagonals/curves;
+  - ink-adding steps are guarded against pathops dropping or mis-winding contours;
   - italics lift in unslanted space so the slant angle is kept;
   - the +4*s base boost stays unscaled (canon "base +4"); inward growth into counters
     is capped at HOLE_CAP so Dyslexic Bold e/a/o stay open;
@@ -20,6 +22,7 @@ Port of mockup dynamics(), generalised:
 """
 import math
 import unicodedata
+from collections import Counter
 
 from . import config as C
 from . import glyphs
@@ -33,15 +36,10 @@ def xh_for(s):
     return C.XH + (C.DYS_XH - C.XH) * s
 
 
-def has_x_top(p):
-    """True if some ink run near the x-height ends there (a, n, b's bowl, t's bar, i's stem)."""
-    for c in intersect(p, rect(-FAR, C.XH - 22, FAR, C.XH - 18)).contours:
-        x0, _, x1, _ = c.bounds
-        above = intersect(p, rect(x0, C.XH + 28, x1, C.XH + 32))
-        covered = sum(a.bounds[2] - a.bounds[0] for a in above.contours)
-        if (x1 - x0) - covered > 25:
-            return True
-    return False
+def x_tall(p):
+    """Ink tops out at the x-height (< > ¿ ¡). Glyphs that merely cross XH (C, X, 6) don't count."""
+    _, _, _, ymax = bounds(p)
+    return C.XH - 15 <= ymax <= C.XH + 30
 
 
 def lift_kind(g, p):
@@ -50,7 +48,7 @@ def lift_kind(g, p):
     accentish = g.mark or any(unicodedata.category(chr(u)) == "Sk" for u in g.unicodes)
     if accentish:
         return "shift" if ymin > C.XH + 20 and ".case" not in g.name else None
-    if any(unicodedata.category(chr(u)) == "Ll" for u in g.unicodes) or has_x_top(p):
+    if any(unicodedata.category(chr(u)) == "Ll" for u in g.unicodes) or x_tall(p):
         return "x"
     return None
 
@@ -113,6 +111,38 @@ def keep_counters(bold, p, base):
     return bold if is_empty(h) else difference(bold, thin(h, HOLE_CAP))
 
 
+# skia boolean/stroke ops occasionally drop contours (an `s` lost its top half in comicify).
+GUARD_FAILS = Counter()  # step -> glyphs kept un-grown after a failed retry
+GUARD_RETRIES = Counter()  # step -> glyphs fixed by the retry
+
+
+def ink(p):
+    """Rendered (nonzero) area. Path.area alone is fooled by a mis-wound hole."""
+    return abs(clean(p).area)
+
+
+def _sound(q, a0):
+    a = ink(q)
+    return a >= 0.99 * a0 and abs(q.area) <= 1.01 * a  # no lost ink, no mis-wound contour
+
+
+def grow_guarded(step, p, tag):
+    """Run an ink-adding step; rendered area must not drop below the input's (1% slack), and
+    the result's winding must agree with its fill (pathops once returned Light six.tf's
+    counter wound like its outer, i.e. filled). On failure retry once on a tiny shift of the
+    input, else keep the input and count it."""
+    a0 = ink(p)
+    q = step(p)
+    if _sound(q, a0):
+        return q
+    q = translate(step(translate(p, 0.013, 0.007)), -0.013, -0.007)
+    if _sound(q, a0):
+        GUARD_RETRIES[tag] += 1
+        return q
+    GUARD_FAILS[tag] += 1
+    return p
+
+
 def _glyph(g, s, base, track, r, xh, tan):
     p = g.path
     up = remap(p, lambda x, y: (x - y * tan, y)) if tan else p  # unslanted view of an italic
@@ -121,8 +151,8 @@ def _glyph(g, s, base, track, r, xh, tan):
         p = taller_x(up, xh)
         if tan:
             p = remap(p, lambda x, y: (x + y * tan, y))
-    p = keep_counters(embolden(p, base), p, base)
-    p = bottom_weight(p, s, xh, r)
+    p = grow_guarded(lambda q: keep_counters(embolden(q, base), q, base), p, "embolden")
+    p = grow_guarded(lambda q: bottom_weight(q, s, xh, r), p, "bands")
     if g.mark:
         return g.with_(path=p, adv=0)
     return g.with_(path=translate(p, base + track), adv=g.adv + 2 * (base + track) if g.adv else 0)
