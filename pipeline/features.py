@@ -10,14 +10,19 @@ Contract:
       last char -> a_b.liga). Clusters stay per character. Proportional widths are S4's job:
       see calt_sources() and .clanker/robonotes/comic-clank/s6-features.md (S4 contract).
     - kern: Comic Neue's .glyphs kerning (per master) mapped to merged names, proportional only.
-    - mark/mkmk: not emitted; accents are precomposed (S2 recompose).
+    - mark/mkmk: from the .glyphs anchors, mapped onto the final outlines (mark_features()).
+      Combining marks are also redrawn left of the origin, over the previous glyph, so they
+      land roughly right where GPOS is not applied.
 """
+import math
+import unicodedata
 from functools import lru_cache
 
 import glyphsLib
 from fontTools.ttLib import TTFont
 
-from . import config as C
+from . import compose, config as C
+from .geom import bounds, is_empty, remap, translate
 from .glyphs import GlyphSet
 
 NEUE_GLYPHS = {False: C.NEUE_DIR / "ComicNeue_Roman.glyphs", True: C.NEUE_DIR / "ComicNeue_Italics.glyphs"}
@@ -168,9 +173,110 @@ def neue_kerning(weight, italic, names):
     return kerning, groups
 
 
+STACK_GAP = 30  # clear space between stacked marks (mkmk)
+TOP_GAP = 70    # Neue's gap between a base top and an accent; for top marks with no source anchor
+
+
+def _upright(p, tan):
+    return remap(p, lambda x, y: (x - y * tan, y)) if tan else p
+
+
+def _source_anchors(g, src, tan):
+    """.glyphs anchors on g's CURRENT outline, bbox-mapped by compose: Fira's under the merged
+    name, overridden by Neue's own on Neue drawings. Fira's anchors are upright, so they are
+    mapped on the unslanted outline and reslanted (Neue's italic file is already slanted)."""
+    a = {}
+    if (compose._anchor_table("fira", False).get(g.name) or ({},))[0]:
+        u = g.with_(origin="fira", path=_upright(g.path, tan))
+        a = {k: (x + y * tan, y) for k, (x, y) in compose._anchors(u, g.name, False).items()}
+    if g.origin == "neue":
+        a.update(compose._anchors(g, src, bool(tan)))
+    # compose's source bbox is inside out for a flipped composite (uni030F), which maps its
+    # anchors far off the glyph: drop those, the caller falls back to geometry
+    x0, _, x1, _ = bounds(g.path)
+    return {k: p for k, p in a.items() if x0 - (x1 - x0) <= p[0] <= x1 + (x1 - x0)}
+
+
+def mark_features(gs, mono, italic):
+    """-> ({mark name: repositioned G}, fea with `mark` and `mkmk`).
+
+    Classes are the marks' `_anchor` names (top, bottom, ogonek, topright). A mark with no
+    source anchor is classed by where its ink sits; the strokes U+0335/6 become "overlay",
+    attached by centre lines. Everything is measured on the outlines given here, after
+    every stage has moved them.
+    Bases: the source anchor when there is one. Letters without one get geometric anchors
+    (ink centre at the ink top / at the baseline or below a descender), on the slant in italics.
+    mkmk: geometric; a stacked mark clears the one below by STACK_GAP.
+    """
+    tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
+    src = {m: n for n, m in getattr(gs, "neue_names", {}).items()}
+    centre = -(C.MONO_ADV if mono else gs["o"].adv) / 2  # middle of a typical previous glyph
+    moved, marks = {}, {}  # marks: class -> {name: (anchor, ink bounds)}
+    for n, g in gs.items():
+        if not g.mark or g.adv or is_empty(g.path):
+            continue
+        a = _source_anchors(g, src.get(n, n), tan)
+        keys = [k for k in a if k.startswith("_")]
+        key = next((k for k in ("_top", "_bottom") if k in keys), keys[0] if keys else None)  # dot above also has _center
+        x0, y0, x1, y1 = bounds(g.path)
+        if key:
+            cls, (ax, ay) = key[1:], a[key]
+        else:  # no source anchor: class from where the ink sits, anchor on the ink's centre line
+            cls = "top" if y0 > C.XH else "bottom" if y1 < 0.1 * C.XH else "overlay"
+            ay = {"top": y0 - TOP_GAP, "bottom": 0, "overlay": 0}[cls]
+            ux0, _, ux1, _ = bounds(_upright(g.path, tan))
+            ax = (ux0 + ux1) / 2 + ay * tan
+        # no GPOS: the mark's axis runs through the middle of the previous glyph (at half x-height)
+        dx = centre - (ax - (ay - C.XH / 2) * tan)
+        moved[n] = g.with_(path=translate(g.path, dx))
+        marks.setdefault(cls, {})[n] = ((ax + dx, ay), (x0 + dx, y0, x1 + dx, y1))
+
+    def geometric(cls, g):
+        x0, y0, x1, y1 = bounds(_upright(g.path, tan))  # a slanted A's bbox centre is its foot centre
+        y = {"top": y1, "bottom": min(y0, 0), "overlay": 0}[cls]
+        return (x0 + x1) / 2 + y * tan, y
+
+    bases = {c: {} for c in marks}
+    for n, g in gs.items():
+        if g.mark or not g.adv or is_empty(g.path):
+            continue
+        a = _source_anchors(g, src.get(n, n), tan)
+        us = g.unicodes or getattr(gs.get(n.split(".")[0]), "unicodes", [])
+        letter = any(unicodedata.category(chr(u))[0] == "L" for u in us)
+        for c in marks:
+            if c in a:
+                bases[c][n] = a[c]
+            elif letter and c in ("top", "bottom", "overlay"):
+                bases[c][n] = geometric(c, g)
+
+    anchor = lambda p: f"<anchor {round(p[0])} {round(p[1])}>"
+    fea, mkmk = [], []
+    for c, ms in marks.items():
+        fea += [f"markClass {n} {anchor(p)} @MC_{c};" for n, (p, _) in ms.items()]
+    for c in marks:
+        fea += [f"lookup mark_{c} {{"] + [f"  pos base {n} {anchor(p)} mark @MC_{c};" for n, p in bases[c].items()]
+        fea += [f"}} mark_{c};"]
+    for c, sign in (("top", 1), ("bottom", -1)):
+        if c not in marks:
+            continue
+        # the nearest any mark of the class comes to its own anchor, towards the base
+        near = min(sign * (b[1 if sign > 0 else 3] - p[1]) for p, b in marks[c].values())
+        mkmk.append(c)
+        fea += [f"lookup mkmk_{c} {{", f"  lookupflag UseMarkFilteringSet @MC_{c};"]
+        for n, ((ax, ay), b) in marks[c].items():
+            y = b[3 if sign > 0 else 1] + sign * (STACK_GAP - near)
+            fea.append(f"  pos mark {n} {anchor((ax + (y - ay) * tan, y))} mark @MC_{c};")
+        fea += [f"}} mkmk_{c};"]
+    fea += ["feature mark {"] + [f"  lookup mark_{c};" for c in marks] + ["} mark;"]
+    fea += ["feature mkmk {"] + [f"  lookup mkmk_{c};" for c in mkmk] + ["} mkmk;"]
+    return moved, "\n".join(fea) + "\n"
+
+
 def features_for(gs, family, weight="Regular", italic=False):
     out = GlyphSet(gs).copy_meta(gs)
-    out.fea = fira_gsub_fea()
+    moved, mark_fea = mark_features(gs, C.FAMILIES[family]["mono"], italic)
+    out.update(moved)
+    out.fea = fira_gsub_fea() + mark_fea
     if not C.FAMILIES[family]["mono"]:
         names = {n: m for n, m in gs.neue_names.items() if m in gs}
         kerning, groups = neue_kerning(weight, italic, names)

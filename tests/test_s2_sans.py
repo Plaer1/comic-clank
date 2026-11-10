@@ -1,6 +1,7 @@
-"""S2: Latin core weight targets and coverage, straight from latin_core (no font build)."""
+"""A1: Latin core targets (new base + Dyslexic), straight from latin_core (no font build)."""
 import math
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import pytest
@@ -8,16 +9,26 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # no package config; same as scripts/build.py
 
 from pipeline import compose, config as C, family, glyphs, sans
-from pipeline.geom import remap, stem_widths
+from pipeline.geom import intersect, rect, remap, stem_widths
+
+STYLES = [(w, it, dys) for w in C.WEIGHTS for it in (False, True) for dys in (False, True)]
+IDS = [f"{w}{'It' if it else ''}{'-Dys' if dys else ''}" for w, it, dys in STYLES]
+every_style = pytest.mark.parametrize("w,it,dys", STYLES, ids=IDS)
 
 
+@lru_cache(maxsize=None)
 def core(w, it=False, dys=False):
     s = C.DYS_DYNAMICS if dys else C.SANS_DYNAMICS
     return sans.latin_core(w, it, s, (C.DYS_EMBOLDEN if dys else C.SANS_EMBOLDEN)[w])
 
 
-def stem(gs, y):
-    return max(stem_widths(gs["l"].path, y))
+def stem(gs, y, name="l"):
+    return max(stem_widths(gs[name].path, y))
+
+
+def span(p, y):
+    bs = [c.bounds for c in intersect(p, rect(-5000, y - 1, 5000, y + 1)).contours]
+    return max(b[2] for b in bs) - min(b[0] for b in bs)
 
 
 def holes(p):
@@ -26,25 +37,60 @@ def holes(p):
     return sum(abs(c.area) for c in cs if c.clockwise != cw)
 
 
-def test_regular_matches_mockup():
+def test_regular_matches_owner_sheet():
+    """homework.py make(DE, cone 16, 0.7): l = 108 at the foot, 78 mid, 110 at the top."""
     gs = core("Regular")
-    assert stem(gs, 300) == pytest.approx(72, abs=1.5)
-    assert stem(gs, 40) == pytest.approx(86, abs=1.5)
+    assert stem(gs, 300) == pytest.approx(78, abs=1.5)
+    assert stem(gs, 20) == pytest.approx(108, abs=4)   # a little inside the round end now the bottom sits at -7
+    assert stem(gs, gs["l"].bounds[3] - 45) == pytest.approx(110, abs=2)
+    assert gs["x"].bounds[3] == pytest.approx(C.BASE["xh"] + 7, abs=2)
 
 
-@pytest.mark.parametrize("it", [False, True])
-@pytest.mark.parametrize("dys", [False, True])
-def test_weights_stay_ordered(it, dys):
-    light, bold = core("Light", it, dys), core("Bold", it, dys)
-    assert stem(light, 300) > stem(glyphs.neue("Light", it), 300)
-    assert stem(bold, 300) > stem(glyphs.neue("Bold", it), 300)
-    assert stem(light, 40) > stem(light, 300)  # bottom weighting
+@every_style
+def test_weights_stay_ordered(w, it, dys):
+    if w == "Regular":
+        return
+    gs, ne = core(w, it, dys), glyphs.neue(w, it)
+    assert stem(gs, 300) > stem(ne, 300)
+    assert stem(gs, 20) > stem(gs, 300) + 10 and stem(gs, gs["l"].bounds[3] - 45) > stem(gs, 300) + 10
 
 
-def test_bold_dyslexic_counters_open():
-    gs, ne = core("Bold", dys=True), glyphs.neue("Bold", False)
-    for ch in "oeag":
-        assert holes(gs[ch].path) >= 0.6 * holes(ne[ch].path), ch
+@every_style
+def test_heights_dont_grow_with_weight(w, it, dys):
+    """Vertical compensation: baseline overshoot >= -15; tops back at Neue's own (lifted) heights."""
+    gs, ne = core(w, it, dys), glyphs.neue(w, it)
+    lift = sans.xh_for(C.DYS_DYNAMICS if dys else C.SANS_DYNAMICS) - C.XH
+    for ch in "soealHnxEOU":
+        assert gs[ch].bounds[1] >= -15, ch
+        top = ne[ch].bounds[3] + (lift if ch.islower() else 0)
+        assert gs[ch].bounds[3] == pytest.approx(top, abs=2), ch
+    assert gs["H"].bounds[3] <= C.CAP + 6
+    assert gs["p"].bounds[1] == pytest.approx(ne["p"].bounds[1] * sans.xh_for(1.0 if dys else 0.25) / C.XH, abs=2)  # descenders too
+
+
+@every_style
+def test_h_is_narrow(w, it, dys):
+    gs, ne = core(w, it, dys), glyphs.neue(w, it)
+    tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if it else 0.0
+    for name in ("H", "Hcircumflex"):
+        up = remap(gs[name].path, lambda x, y: (x - y * tan, y))
+        assert 0.70 <= span(up, 335) / C.CAP <= 0.76, name
+        assert gs[name].adv < ne[name].adv + 2 * 45 - 40, name          # advance shrank with it
+    # stems and bar keep the weight of the other strokes
+    up = remap(gs["H"].path, lambda x, y: (x - y * tan, y))
+    lup = remap(gs["l"].path, lambda x, y: (x - y * tan, y))
+    assert max(stem_widths(up, 200)) == pytest.approx(max(stem_widths(lup, 200)), rel=0.06)
+    x0, _, x1, _ = up.bounds
+    bar = max(c.bounds[3] - c.bounds[1] for c in intersect(up, rect((x0 + x1) / 2 - 3, 150, (x0 + x1) / 2 + 3, 520)).contours)
+    assert bar >= 0.8 * max(stem_widths(lup, 300))
+
+
+def test_counters_open():
+    for dys, floor in ((False, 0.65), (True, 0.6)):
+        for it in (False, True):
+            gs, ne = core("Bold", it, dys), glyphs.neue("Bold", it)
+            for ch in "oeag":
+                assert holes(gs[ch].path) >= floor * holes(ne[ch].path), (ch, dys, it)
 
 
 def test_coverage_and_marks():
@@ -55,61 +101,58 @@ def test_coverage_and_marks():
             assert g.adv == 0, n
 
 
-def test_x_height_lift():
-    gs = core("Regular", dys=True)
-    xh = sans.xh_for(C.DYS_DYNAMICS)
-    assert gs["x"].bounds[3] > xh                   # x rides up to the new x-height
+def test_only_lowercase_lifts():
+    gs, ne = core("Regular", dys=True), glyphs.neue("Regular", False)
+    assert gs["x"].bounds[3] > C.DYS_XH
     for n in ("H", "C", "D", "X", "Z", "six", "four", "numbersign", "Ccedilla"):
-        assert gs[n].bounds[3] < glyphs.neue("Regular", False)[n].bounds[3] + 13, n  # caps, digits don't (only base 12.5)
-    assert gs["hyphen"].bounds[3] < C.XH            # punctuation keeps its height
+        assert gs[n].bounds[3] < ne[n].bounds[3] + 2, n
+    assert gs["hyphen"].bounds[3] < C.XH
+
+
+@every_style
+def test_no_glyph_loses_ink(w, it, dys):
+    """Guards against skia dropping or mis-winding contours: every glyph renders at least
+    90% of its source area (the vertical compensation squeezes a little), and its winding
+    agrees with its fill."""
+    gs, ne = core(w, it, dys), glyphs.neue(w, it)
+    lost = [n for n, g in ne.items()
+            if sans.ink(gs[n].path) < 0.9 * sans.ink(g.path) or abs(gs[n].path.area) > 1.01 * sans.ink(gs[n].path)]
+    assert not lost, lost[:10]
+
+
+def test_guard_keeps_every_glyph_grown():
+    for w, it, dys in STYLES:
+        core(w, it, dys)
+    assert not sans.GUARD_FAILS, dict(sans.GUARD_FAILS)
+
+
+def test_smooth_fallbacks_match_the_dynamics_profiles():
+    """sideways() draws the same shapes as dynamics.side_growth / top_flare (within 2% area)."""
+    from pipeline import dynamics
+    from pipeline.geom import embolden
+    for name in ("l", "o", "n", "H", "e"):
+        p = embolden(glyphs.neue("Regular", False)[name].path, 7)
+        knots = sans.bottom_profile(0.25, 530)
+        a, b = sans.ink(dynamics.side_growth(p, knots)), sans.ink(sans.smooth_bottom(p, knots))
+        assert b == pytest.approx(a, rel=0.02), name
+        a, b = sans.ink(dynamics.top_flare(p, 0.7, 530, 1.0, 77)), sans.ink(sans.smooth_top(p, 0.7, 530, 1.0, 77))
+        assert b == pytest.approx(a, rel=0.02), name
+
+
+def test_flat_base_is_untouched_but_h():
+    """s = 0 (Slab's input): plain embolden, no lift, no growth, no tracking."""
+    gs, ne = sans.latin_core("Bold", False, 0.0, C.SANS_EMBOLDEN["Bold"]), glyphs.neue("Bold", False)
+    e = C.SANS_EMBOLDEN["Bold"]
+    assert gs["n"].adv == pytest.approx(ne["n"].adv + 2 * e)
+    assert gs["n"].bounds[3] == pytest.approx(ne["n"].bounds[3] + e, abs=1)
+    assert stem(gs, 80) == pytest.approx(stem(gs, 300), abs=1)
 
 
 def test_recompose_uses_neue_bases():
-    lat = core("Regular")
-    gs = compose.recompose(family.merge(glyphs.fira(400.0), lat))
+    gs = compose.recompose(family.merge(glyphs.fira(400.0), core("Regular")))
     for n in ("Amacron", "emacron", "uni0123", "Wcircumflex"):
         g, base = gs[n], gs[gs[n].components[0][0]]
         assert g.origin == "built" and g.adv == base.adv, n
-        assert g.bounds[0] == pytest.approx(base.bounds[0], abs=1) or g.bounds[0] > base.bounds[0], n
     assert gs["Amacron"].bounds[3] > gs["A"].bounds[3] + 60  # macron sits above the cap
-
-
-@pytest.mark.parametrize("w", list(C.WEIGHTS))
-@pytest.mark.parametrize("it", [False, True])
-@pytest.mark.parametrize("dys", [False, True])
-def test_bands_grow_sideways_only(w, it, dys):
-    """Bottom bands add no depth: only the base embolden may lower a glyph's bottom."""
-    gs, ne = core(w, it, dys), glyphs.neue(w, it)
-    base = (C.DYS_EMBOLDEN if dys else C.SANS_EMBOLDEN)[w] + 4 * (C.DYS_DYNAMICS if dys else C.SANS_DYNAMICS)
-    k = sans.xh_for(C.DYS_DYNAMICS if dys else C.SANS_DYNAMICS) / C.XH  # the lift scales overshoot too
-    for ch in "soealH":
-        assert gs[ch].bounds[1] >= ne[ch].bounds[1] * k - base - 1, ch
-
-
-def test_band_profile_has_no_step():
-    knots = sans.band_profile(1.0, C.DYS_XH)
-    assert all(b[0] > a[0] for a, b in zip(knots, knots[1:]))
-    assert knots[-1][1] == 0
-
-
-@pytest.mark.parametrize("w", list(C.WEIGHTS))
-@pytest.mark.parametrize("it", [False, True])
-@pytest.mark.parametrize("dys", [False, True])
-def test_no_glyph_loses_ink(w, it, dys):
-    """Guards against skia dropping or mis-winding contours: every glyph renders at least its
-    lifted input's area, and its winding agrees with its fill."""
-    s = C.DYS_DYNAMICS if dys else C.SANS_DYNAMICS
-    tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if it else 0.0
-    xh = sans.xh_for(s)
-    gs, ne = core(w, it, dys), glyphs.neue(w, it)
-    lost = []
-    for n, g in ne.items():
-        p = g.path
-        up = remap(p, lambda x, y: (x - y * tan, y)) if tan else p
-        if sans.lift_kind(g, up):  # the lift itself legitimately grows area; compare against it
-            p = sans.taller_x(up, xh)
-            p = remap(p, lambda x, y: (x + y * tan, y)) if tan else p
-        out = gs[n].path
-        if sans.ink(out) < 0.99 * sans.ink(p) or abs(out.area) > 1.01 * sans.ink(out):
-            lost.append(n)
-    assert not lost, lost[:10]
+    for n in ("Eta", "uni041D", "Etatonos"):                 # Greek Η, Cyrillic Н follow the narrow H
+        assert gs[n].origin == "built" and span(gs[n].path, 200) < 0.80 * C.CAP, n

@@ -1,39 +1,50 @@
-"""S2 sans-weight: Comic Neue Latin core, made Comic Clank weight. OWNER: S2 worker.
+"""S2 / A1 Latin core: Comic Neue made Comic Clank. OWNER: S2 worker.
 
 Contract:
   latin_core(weight, italic, s, emb) -> GlyphSet
-    Every Neue glyph for (weight, italic), emboldened by `emb` per side plus the
-    dyslexic dynamics at strength `s` (x-height lift, bottom weight, tracking), as
-    approved in the mockup (.clanker/artifacts/mockup/mockup.py: dynamics()).
-    Glyphs keep Neue names and unicodes; origin="neue". Marks keep adv 0.
+    Every Neue glyph for (weight, italic). Glyphs keep Neue names and unicodes;
+    origin="neue". Marks keep adv 0. `s` picks the look:
+      0 < s < 1  THE BASE (config.BASE; Sans, Serif, Mono): x-height 530, embolden 7,
+                 track 7.5, dynamics.cone bottoms (+16 from 0.6 xh), dynamics.top_flare
+                 at C.top_s(s). `emb` is ignored.
+      s >= 1     Dyslexic: x-height 545, embolden emb + 4, track 30, bulb bands
+                 (28/14 with eased ramps) at C.band_s(s), top_flare at C.top_s(s).
+      s == 0     flat monoline (Slab's input): embolden emb only; no lift, growth or tracking.
+    Light and Bold scale embolden, cone, bands and flare by r = NEUE_STEM[w] / NEUE_STEM['Regular'].
 
-Port of mockup dynamics(), generalised:
-  - band offsets (28/14 at s=1) scale with the Neue stem ratio of the weight, so
-    Light stays light; bands grow sideways only, tapered (see bottom_weight);
-  - x-height lift: Unicode lowercase letters (incl. accented, l, ß), plus glyphs whose
-    ink tops out at XH (< > ¿ ¡), plus above-accents (shift only). Caps and digits
-    never lift: an earlier "ink run ends at XH" test fired on C, X, 6 diagonals/curves;
-  - ink-adding steps are guarded against pathops dropping or mis-winding contours;
-  - italics lift in unslanted space so the slant angle is kept;
-  - the +4*s base boost stays unscaled (canon "base +4"); inward growth into counters
-    is capped at HOLE_CAP so Dyslexic Bold e/a/o stay open;
-  - glyphs shift right by base + tracking, so both sidebearings grow evenly
-    (the mockup shifted by tracking only, leaving the left side `base` tighter).
+Per glyph, in order (italics: everything but the embolden runs unslanted):
+  1. narrow_h: H and its accented forms (owner: "too wide, almost square").
+  2. x-height lift: Unicode lowercase letters (incl. accented, l, ß), plus glyphs whose
+     ink tops out at XH (< > ¿ ¡), plus above-accents (shift only). Caps and digits never lift.
+  3. embolden; inward growth into counters is capped at HOLE_CAP.
+  4. level(): vertical compensation. Emboldening pushes bottoms down and tops up; a
+     piecewise y map puts them back, so heights don't grow with weight.
+  5. bottoms, then tops: sideways growth only (dynamics.cone / side_growth / top_flare).
+  Every ink-adding step is guarded (area, winding, cover); if pathops fails twice the
+  same profile is drawn by sideways(), which moves edges directly and needs no unions.
+  Glyphs shift right by embolden + tracking; ink that grows further left than that
+  (a flared stem top) pushes the glyph right to keep its room, as in the owner's sheet.
 """
 import math
 import unicodedata
 from collections import Counter
 
+from fontTools.misc.bezierTools import splitCubicAtT
+from fontTools.pens.basePen import BasePen
+from pathops import PathOpsError
+
 from . import config as C
 from . import glyphs
+from .dynamics import components, side_growth, top_amounts, top_flare
 from .geom import Path, bounds, clean, copy, difference, embolden, intersect, is_empty, rect, remap, thin, translate, union
 
 FAR = 5000
-HOLE_CAP = 15  # only Dyslexic Bold (base ~17) exceeds it; keeps Bold e's eye >= 60% of Neue's
+HOLE_CAP = 13  # inward growth cap; only the heaviest emboldens (Dyslexic Bold, ~17) exceed it; keeps e's eye open
 
 
 def xh_for(s):
-    return C.XH + (C.DYS_XH - C.XH) * s
+    """Lowercase x-height at dynamics strength s."""
+    return C.DYS_XH if s >= 1 else (C.BASE["xh"] if s > 0 else C.XH)
 
 
 def x_tall(p):
@@ -58,34 +69,290 @@ def taller_x(p, xh):
     return remap(p, lambda x, y: (x, y * k if y <= C.XH else y + (k - 1) * C.XH))  # ascenders ride up
 
 
-def band_profile(s, xh, r=1.0):
-    """[(y, w)] knots of the sideways growth per side: 28/14 bands (mockup) joined by ramps
-    centred on the mockup band tops (0.20/0.42 xh), so there's no step and no shelf."""
-    d1, d2 = 28 * s * r, 14 * s * r
-    return [(-FAR, d1), (0.12 * xh, d1), (0.28 * xh, d2), (0.34 * xh, d2), (0.50 * xh, 0.0)]
+BASE_OV = 12         # deepest baseline overshoot kept (Neue's `a` sits at -14..-16)
+SMALL = 0.45         # ink groups shorter than this (x main height) are dots/accents: moved rigidly
+H_RATIO = 0.73       # H: ink width at mid height / cap height (Neue: 0.83)
+H_LIKE = {0x48, 0x124}  # H, Hcircumflex: every H-shaped glyph Neue has
 
 
-def bottom_weight(p, s, xh, r=1.0):
-    """Extra ink toward the baseline, grown sideways only (left, right, into counters).
+def _ease(t):
+    t = min(1.0, max(0.0, t))
+    return t * t * (3 - 2 * t)
 
-    Each horizontal slice between profile knots is sheared by +-w(y), w linear in the
-    slice, so outlines map exactly and adjacent slices meet. Pure x shifts never move
-    ink below the glyph's bottom or above the band.
-    """
-    if s <= 0 or is_empty(p):
-        return p
-    knots = band_profile(s, xh, r)
-    out = p
-    for (ya, wa), (yb, wb) in zip(knots, knots[1:]):
-        if wa <= 0 and wb <= 0:
+
+def bottom_profile(s, xh, r=1.0):
+    """[(y, units per side)] of the sideways growth toward the foot.
+    Base: a cone, 0 at 0.6 xh to 16*r at the baseline. Dyslexic: the bulb bands."""
+    if s >= 1:
+        d1, d2 = 28 * C.band_s(s) * r, 14 * C.band_s(s) * r
+        return [(-FAR, d1), (0.12 * xh, d1), (0.28 * xh, d2), (0.34 * xh, d2), (0.50 * xh, 0.0)]
+    return [(-FAR, C.BASE["cone"] * r), (0.0, C.BASE["cone"] * r), (C.BASE["cone_top"] * xh, 0.0)]
+
+
+def eased(knots):
+    """(w, dw): the profile dynamics.side_growth draws (smoothstep between knots), as
+    functions of y, and its slope."""
+    def find(y):
+        for (ya, wa), (yb, wb) in zip(knots, knots[1:]):
+            if y <= yb:
+                return ya, wa, yb, wb
+        return knots[-1] + knots[-1]
+
+    def w(y):
+        ya, wa, yb, wb = find(max(y, knots[0][0]))
+        return wa if yb <= ya else wa + (wb - wa) * _ease((y - ya) / (yb - ya))
+
+    def dw(y):
+        ya, wa, yb, wb = find(max(y, knots[0][0]))
+        t = (y - ya) / (yb - ya) if yb > ya else 0.0
+        return 0.0 if not 0 < t < 1 else (wb - wa) * 6 * t * (1 - t) / (yb - ya)
+    return w, dw
+
+
+class _Pieces(BasePen):
+    """Collects each contour as y-monotone pieces: (a, b) lines and (a, c1, c2, b) cubics."""
+
+    def __init__(self):
+        super().__init__(None)
+        self.contours = []
+
+    def _moveTo(self, pt):
+        self.contours.append([])
+        self.start = pt
+
+    def _lineTo(self, b):
+        a = self._getCurrentPoint()
+        if a != b:
+            self.contours[-1].append((a, b))
+
+    def _curveToOne(self, c1, c2, b):
+        a = self._getCurrentPoint()
+        # y'(t) = 0: split there so every piece runs only up or only down
+        qa, qb, qc = b[1] - 3 * c2[1] + 3 * c1[1] - a[1], 2 * (c2[1] - 2 * c1[1] + a[1]), c1[1] - a[1]
+        ts = []
+        if abs(qa) < 1e-9:
+            if abs(qb) > 1e-9:
+                ts = [-qc / qb]
+        else:
+            disc = qb * qb - 4 * qa * qc
+            if disc > 0:
+                ts = [(-qb - math.sqrt(disc)) / (2 * qa), (-qb + math.sqrt(disc)) / (2 * qa)]
+        ts = sorted(t for t in ts if 1e-4 < t < 1 - 1e-4)
+        self.contours[-1].extend(splitCubicAtT(a, c1, c2, b, *ts))
+
+    def _closePath(self):
+        if self._getCurrentPoint() != self.start:
+            self._lineTo(self.start)
+
+    _endPath = _closePath
+
+
+def _dir(piece):
+    dy = piece[-1][1] - piece[0][1]
+    return 0 if abs(dy) < 1e-6 else (1 if dy > 0 else -1)
+
+
+def _cut(q, *levels):
+    """Split a y-monotone piece at the given heights (those strictly inside its span)."""
+    up = q[-1][1] > q[0][1]
+    out = [q]
+    for y in sorted(levels, reverse=not up):  # in travel order, so the rest is always out[-1]
+        q = out[-1]
+        a, b = q[0], q[-1]
+        if not min(a[1], b[1]) + 1e-6 < y < max(a[1], b[1]) - 1e-6:
             continue
-        piece = intersect(p, rect(-FAR, ya, FAR, yb))
-        if is_empty(piece):
+        if len(q) == 2:
+            m = (a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]), y)
+            out[-1:] = [(a, m), (m, b)]
             continue
-        k = (wb - wa) / (yb - ya)
-        for f in (1, 0.5, -0.5, -1):  # intermediate shifts keep thin parts from splitting
-            out = union(out, remap(piece, lambda x, y, f=f: (x + f * (wa + k * (y - ya)), y)))
+        lo, hi = 0.0, 1.0
+        for _ in range(40):  # bisection: y(t) is monotone
+            t = (lo + hi) / 2
+            mt = 1 - t
+            yt = mt ** 3 * a[1] + 3 * mt * mt * t * q[1][1] + 3 * mt * t * t * q[2][1] + t ** 3 * b[1]
+            if (yt < y) == up:
+                lo = t
+            else:
+                hi = t
+        out[-1:] = splitCubicAtT(*q, (lo + hi) / 2)
     return out
+
+
+def sideways(p, wl, dwl, wr, dwr, ya, yb, step=30.0):
+    """Grow ink sideways: left-facing edges move left by wl(y), right-facing ones right by
+    wr(y) (dwl, dwr = their derivatives; both widths are constant outside ya..yb).
+
+    Exact and smooth, with no boolean ops on near-coincident copies (which pathops gets
+    wrong): every edge is moved on its own. Pieces are split every `step` units of height
+    inside ya..yb and redrawn as cubics whose end tangents follow the map (Hermite), so no
+    corner appears. Where the outline turns from one side to the other (bottom of a bowl,
+    end of a stem) a horizontal join is added; in counters and notches the two sides cross
+    instead, and the nonzero-winding cleanup fills exactly what a horizontal sweep would.
+    p must be clean (consistent winding). Never moves ink up or down.
+    """
+    pen = _Pieces()
+    p.draw(pen)
+    cs = [c for c in pen.contours if c]
+    if not cs:
+        return p
+    # ink is on the left of travel when outer contours run counter-clockwise (y up)
+    area = lambda c: sum(a[0] * b[1] - b[0] * a[1] for a, b in ((q[0], q[-1]) for q in c)) / 2
+    left = 1 if area(max(cs, key=lambda c: abs(area(c)))) > 0 else -1
+
+    def shift(pt, d):  # d: +1 right-facing, -1 left-facing
+        return (pt[0] + (wr(pt[1]) if d > 0 else -wl(pt[1])), pt[1])
+
+    def slope(y, d):
+        return dwr(y) if d > 0 else -dwl(y)
+
+    out = Path()
+    o = out.getPen()
+    for c in cs:
+        dirs = [left * _dir(q) for q in c]
+        if not any(dirs):
+            dirs = [1] * len(c)
+        n = len(c)
+        face_in, face_out = [], []
+        for i, d in enumerate(dirs):  # a flat piece takes its ends' facing from its neighbours
+            face_in.append(d or next(dirs[(i - k) % n] for k in range(1, n + 1) if dirs[(i - k) % n]))
+            face_out.append(d or next(dirs[(i + k) % n] for k in range(1, n + 1) if dirs[(i + k) % n]))
+        cur = first = shift(c[0][0], face_in[0])
+        o.moveTo(first)
+        for q, d, fi, fo in zip(c, dirs, face_in, face_out):
+            a, b = q[0], q[-1]
+            a2, b2 = shift(a, fi), shift(b, fo)
+            if abs(a2[0] - cur[0]) > 1e-6:
+                o.lineTo(a2)  # the outline turned to the other side
+            if d == 0:  # flat: a plain shift, stretched by its neighbours' facings
+                if len(q) == 2:
+                    o.lineTo(b2)
+                else:
+                    o.curveTo((q[1][0] + a2[0] - a[0], q[1][1]), (q[2][0] + b2[0] - b[0], q[2][1]), b2)
+            else:
+                for sub in _cut(q, ya, yb):
+                    u, v = sub[0], sub[-1]
+                    lo, hi = min(u[1], v[1]), max(u[1], v[1])
+                    if hi <= ya + 1e-6 or lo >= yb - 1e-6:  # outside the ramp: constant shift
+                        dx = shift(u, d)[0] - u[0]
+                        if len(sub) == 2:
+                            o.lineTo((v[0] + dx, v[1]))
+                        else:
+                            o.curveTo((sub[1][0] + dx, sub[1][1]), (sub[2][0] + dx, sub[2][1]), (v[0] + dx, v[1]))
+                        continue
+                    k = max(1, min(16, math.ceil((hi - lo) / step)))
+                    if len(sub) == 2:
+                        sub = (u, (u[0] + (v[0] - u[0]) / 3, u[1] + (v[1] - u[1]) / 3),
+                               (v[0] - (v[0] - u[0]) / 3, v[1] - (v[1] - u[1]) / 3), v)
+                    for u, c1, c2, v in splitCubicAtT(*sub, *[i / k for i in range(1, k)]):
+                        u2, v2 = shift(u, d), shift(v, d)
+                        o.curveTo((u2[0] + (c1[0] - u[0]) + slope(u[1], d) * (c1[1] - u[1]), c1[1]),
+                                  (v2[0] + (c2[0] - v[0]) + slope(v[1], d) * (c2[1] - v[1]), c2[1]), v2)
+            cur = b2
+        if abs(cur[0] - first[0]) > 1e-6:
+            o.lineTo(first)
+        o.closePath()
+    return clean(out)
+
+
+def smooth_bottom(p, knots):
+    """The bottom profile drawn edge by edge (fallback for dynamics.side_growth)."""
+    w, dw = eased(knots)
+    return sideways(p, w, dw, w, dw, knots[1][0], knots[-1][0])
+
+
+def smooth_top(p, s, xh, r, stem):
+    """dynamics.top_flare's profile drawn edge by edge (its fallback): same amounts, same
+    zone (top 0.30 xh of each ink group, held through the top 0.08 xh), same size cut-off."""
+    wl, wr = top_amounts(s, r)
+    out = Path()
+    for comp in components(p):
+        _, y0, _, y1 = bounds(comp)
+        if y1 - y0 >= 2.2 * stem:
+            ya, yb = y1 - 0.30 * xh, y1 - 0.08 * xh
+            e = lambda y: _ease((y - ya) / (yb - ya))
+            de = lambda y: 0.0 if not ya < y < yb else 6 * (y - ya) * (yb - y) / (yb - ya) ** 3
+            comp = sideways(comp, lambda y: wl * e(y), lambda y: wl * de(y), lambda y: wr * e(y), lambda y: wr * de(y), ya, yb)
+        out.addPath(comp)
+    return clean(out)
+
+
+def narrow_h(p, width):
+    """Narrow an (unslanted) H to `width` between its outer stem edges: the stems move
+    together rigidly and only the bar shortens, so stems and bar keep their weight.
+    Accents ride along, centred. Returns (path, units removed)."""
+    runs = sorted((c.bounds[0], c.bounds[2]) for c in intersect(p, rect(-FAR, 0.2 * C.CAP - 2, FAR, 0.2 * C.CAP + 2)).contours)
+    if len(runs) != 2:
+        return p, 0.0
+    (a0, a1), (b0, b1) = runs
+    cut = (b1 - a0) - width
+    if cut <= 0 or cut >= (b0 - a1) - 20:
+        return p, 0.0
+    f = (b0 - a1 - cut) / (b0 - a1)
+    body = lambda x: x if x <= a1 else (x - cut if x >= b0 else a1 + (x - a1) * f)
+    out = Path()
+    for comp in components(p):
+        _, y0, _, y1 = bounds(comp)
+        if y1 - y0 < SMALL * C.CAP:
+            out.addPath(translate(comp, -cut / 2))
+        else:
+            out.addPath(remap(comp, lambda x, y: (body(x), y)))
+    return out, cut
+
+
+def level(p, y0, y1, b, main):
+    """Vertical compensation after an embolden of b (unslanted space).
+
+    p's outer edges sit b below/above where the un-emboldened glyph (y0..y1) had them.
+    The y map: at and below the baseline shift up by b; at and above the main top
+    (x-height for lowercase, cap height otherwise) shift down by b; in between compress.
+    So overshoots, descenders, ascenders and accents keep their exact heights and only
+    the body squeezes (by main / (main + 2b)). Only control points are mapped: straight
+    diagonals crossing a zone edge stay straight.
+    Ink groups shorter than SMALL*xh (dots, accents) move rigidly so they stay round;
+    inside the body zone they don't move at all (the dot of ! ? : stays level with period).
+    Glyphs made only of small groups (period, comma, quotes, hyphen, marks) are left alone.
+    """
+    if b <= 0 or is_empty(p):
+        return p
+    if y0 <= 0 < y1:
+        lo = (y0 - b, -float(BASE_OV)) if -25 <= y0 < -BASE_OV else (-b, 0.0)
+    else:
+        lo = (y0 - b, y0)
+    hi = (main + b, main) if y1 >= main else (y1 + b, y1)
+    if hi[0] - lo[0] <= 2 * b + 1:
+        return p
+    f = (hi[1] - lo[1]) / (hi[0] - lo[0])
+
+    def m(y):
+        if y <= lo[0]:
+            return y - lo[0] + lo[1]
+        if y >= hi[0]:
+            return y - hi[0] + hi[1]
+        return lo[1] + (y - lo[0]) * f
+
+    small = SMALL * main + 2 * b
+    cs = list(p.contours)
+    cw = max(cs, key=lambda c: abs(c.area)).clockwise
+    if sum(c.clockwise == cw for c in cs) == 1:
+        groups = [p]
+    else:
+        groups = components(p)
+    big = [g for g in groups if bounds(g)[3] - bounds(g)[1] >= small]
+    if not big:
+        return p
+    body = Path()
+    for g in big:
+        body.addPath(remap(g, lambda x, y: (x, m(y))))
+    dots = Path()
+    for g in groups:
+        _, g0, _, g1 = bounds(g)
+        if g1 - g0 >= small:
+            continue
+        mid = (g0 + g1) / 2
+        dots.addPath(translate(g, 0, m(mid) - mid if (mid <= lo[0] or mid >= hi[0]) else 0.0))
+    if is_empty(dots):
+        return body
+    return grow_guarded(lambda q: union(q, dots), clean(body), "level")
 
 
 def counters(p):
@@ -114,6 +381,7 @@ def keep_counters(bold, p, base):
 # skia boolean/stroke ops occasionally drop contours (an `s` lost its top half in comicify).
 GUARD_FAILS = Counter()  # step -> glyphs kept un-grown after a failed retry
 GUARD_RETRIES = Counter()  # step -> glyphs fixed by the retry
+GUARD_FALLBACKS = Counter()  # step -> glyphs drawn by the union-free fallback
 
 
 def ink(p):
@@ -121,45 +389,73 @@ def ink(p):
     return abs(clean(p).area)
 
 
-def _sound(q, a0):
+def _sound(q, p, a0):
+    """q grew from p: no lost ink, no mis-wound contour, and q still covers p (an op once
+    returned a `9` as its filled counter plus a stray piece, with the area about right)."""
     a = ink(q)
-    return a >= 0.99 * a0 and abs(q.area) <= 1.01 * a  # no lost ink, no mis-wound contour
+    if a < 0.99 * a0 or abs(q.area) > 1.01 * a:
+        return False
+    (p0, p1, p2, p3), (q0, q1, q2, q3) = bounds(p), bounds(q)
+    if q0 > p0 + 1.5 or q1 > p1 + 1.5 or q2 < p2 - 1.5 or q3 < p3 - 1.5:
+        return False
+    return ink(intersect(q, p)) >= 0.99 * a0
 
 
-def grow_guarded(step, p, tag):
-    """Run an ink-adding step; rendered area must not drop below the input's (1% slack), and
-    the result's winding must agree with its fill (pathops once returned Light six.tf's
-    counter wound like its outer, i.e. filled). On failure retry once on a tiny shift of the
-    input, else keep the input and count it."""
+def grow_guarded(step, p, tag, fallback=None):
+    """Run an ink-adding step and check the result (_sound). On failure (or a pathops
+    error) retry once on a tiny shift of the input, then try `fallback`; if nothing is
+    sound keep the input and count it."""
     a0 = ink(p)
-    q = step(p)
-    if _sound(q, a0):
-        return q
-    q = translate(step(translate(p, 0.013, 0.007)), -0.013, -0.007)
-    if _sound(q, a0):
-        GUARD_RETRIES[tag] += 1
-        return q
+    for fn, dx, dy, bucket in ((step, 0.0, 0.0, None), (step, 0.013, 0.007, GUARD_RETRIES), (fallback, 0.0, 0.0, GUARD_FALLBACKS)):
+        if fn is None:
+            continue
+        try:
+            q = fn(translate(p, dx, dy) if dx else p)
+            q = translate(q, -dx, -dy) if dx else q
+            if _sound(q, p, a0):
+                if bucket is not None:
+                    bucket[tag] += 1
+                return q
+        except PathOpsError:
+            pass
     GUARD_FAILS[tag] += 1
     return p
 
 
-def _glyph(g, s, base, track, r, xh, tan):
-    p = g.path
-    up = remap(p, lambda x, y: (x - y * tan, y)) if tan else p  # unslanted view of an italic
+def _glyph(g, s, base, track, r, xh, tan, stem):
+    if is_empty(g.path):
+        return g.with_(adv=0) if g.mark else g.with_(adv=g.adv + 2 * (base + track) if g.adv else 0)
+    slant = (lambda q: remap(q, lambda x, y: (x + y * tan, y))) if tan else (lambda q: q)
+    unslant = (lambda q: remap(q, lambda x, y: (x - y * tan, y))) if tan else (lambda q: q)
+    up, cut = unslant(g.path), 0.0  # upright view of an italic
+    if H_LIKE & set(g.unicodes):
+        up, cut = narrow_h(up, H_RATIO * C.CAP - 2 * base)
     kind = lift_kind(g, up)
-    if kind:
-        p = taller_x(up, xh)
-        if tan:
-            p = remap(p, lambda x, y: (x + y * tan, y))
-    p = grow_guarded(lambda q: keep_counters(embolden(q, base), q, base), p, "embolden")
-    p = grow_guarded(lambda q: bottom_weight(q, s, xh, r), p, "bands")
+    if kind and xh != C.XH:
+        up = taller_x(up, xh)
+    x0, y0, _, y1 = bounds(up)
+    p = slant(up)
+    p = unslant(grow_guarded(lambda q: keep_counters(embolden(q, base), q, base), p, "embolden"))
+    if s > 0:
+        p = level(p, y0, y1, base, xh if kind == "x" else C.CAP)
+        knots = bottom_profile(s, xh, r)
+        p = grow_guarded(lambda q: side_growth(q, knots), p, "bottom", lambda q: smooth_bottom(q, knots))
+        ts = C.top_s(s)
+        p = grow_guarded(lambda q: top_flare(q, ts, xh, r, stem), p, "top", lambda q: smooth_top(q, ts, xh, r, stem))
     if g.mark:
-        return g.with_(path=p, adv=0)
-    return g.with_(path=translate(p, base + track), adv=g.adv + 2 * (base + track) if g.adv else 0)
+        return g.with_(path=slant(p), adv=0)
+    room = max(0.0, (x0 - base) - bounds(p)[0])  # ink that grew past the embolden keeps its room on the left
+    return g.with_(path=translate(slant(p), base + track + room), adv=g.adv - cut + 2 * (base + track) if g.adv else 0)
 
 
 def latin_core(weight, italic, s, emb):
     r = C.NEUE_STEM[weight] / C.NEUE_STEM["Regular"]
     tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
-    base, track, xh = emb + 4 * s, 30 * s, xh_for(s)
-    return glyphs.neue(weight, italic).mapped(lambda g: _glyph(g, s, base, track, r, xh, tan))
+    if s >= 1:
+        base, track = emb + 4 * s, 30.0
+    elif s > 0:
+        base, track = C.BASE["emb"] * r, C.BASE["track"]
+    else:
+        base, track = emb, 0.0
+    xh, stem = xh_for(s), C.NEUE_STEM[weight] + 2 * base
+    return glyphs.neue(weight, italic).mapped(lambda g: _glyph(g, s, base, track, r, xh, tan, stem))
