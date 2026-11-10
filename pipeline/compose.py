@@ -5,7 +5,7 @@ Contract:
   recompose(gs) -> GlyphSet
     For every glyph with `components`, redraw it from the merged base + mark glyphs,
     positioning marks by anchors (Neue/Fira .glyphs sources in sources/upstream) or
-    bbox fallback. Keeps adv of the base.
+    bbox fallback. Keeps adv of the base (exceptions below).
 
 Rules:
   - Neue-origin glyphs are Neue's own drawings: never redrawn.
@@ -18,11 +18,18 @@ Rules:
     A mark attaches to the latest placed component that has the matching anchor (stacking).
   - An anchor pair is used only if Fira's own composite agrees with it (offset within
     ANCHOR_TOL on Fira's outlines); Fira sometimes places marks by hand (Ldot, ldot).
+  - `a_b_c.liga` composites follow the S6 contract (adv = adv(c), art from -(adv(a)+adv(b))):
+    each component's ink centre keeps its spot in its Fira char cell, remapped to the new widths.
+  - Flipped components are mirrored against their new advance / ink height (`existential`).
+  - Ink may overhang the box by OVERHANG beyond the base's own overhang; past that the
+    advance grows (and the glyph shifts right for a left overhang).
   - Redrawn glyphs get origin="built" and keep `components`, so a later stage can rerun this.
   - Fallback (no anchor pair, or a scaled/flipped component): keep the mark's position
-    relative to its base as it was in Fira (x as a fraction of the base width, y as the
+    relative to its base as it was in Fira (x as a fraction of the base width when over/under
+    it, else as the distance from the nearer edge; y as the
     gap above ymax / below ymin), measured on Fira at wght 400.
 """
+import math
 from functools import lru_cache
 
 import glyphsLib
@@ -37,6 +44,8 @@ SOURCES = {  # origin -> [(file, master index, units scale)]
     "neue": [("comic-neue/ComicNeue_Roman.glyphs", 1), ("comic-neue/ComicNeue_Italics.glyphs", 1)],
     "fira": [("fira-code/FiraCode.glyphs", 0)],
 }
+OVERHANG = 50  # units a recomposed glyph's ink may stick out of its box, beyond the base's own
+SB = 60  # shortcut: flat sidebearings for spacing glyphs built on a mark; S4 respaces anyway
 ANCHOR_TOL = 12  # units (UPM 1000)
 SCALE = {"neue": 1.0, "fira": C.FIRA_SCALE}
 
@@ -115,8 +124,13 @@ def _fira_transforms():
     return out
 
 
-def _fallback(comp, base_name, dx, dy, t, placed_base, cur_mark):
-    """Offset that keeps the mark where Fira had it relative to the base."""
+def _fallback(comp, base_name, dx, dy, t, placed_base, cur_mark, tan=0.0):
+    """Offset that keeps the mark where Fira had it relative to the base. Fira's reference is
+    upright, so an italic base and mark are measured unslanted and the offset is reslanted."""
+    if tan:
+        unslant = lambda p: remap(p, lambda x, y: (x - y * tan, y))
+        ox, oy = _fallback(comp, base_name, dx, dy, t, unslant(placed_base), unslant(cur_mark))
+        return ox + oy * tan, oy
     fira = glyphs.fira(400.0)
     if base_name not in fira or comp not in fira:
         return dx, dy
@@ -124,8 +138,14 @@ def _fallback(comp, base_name, dx, dy, t, placed_base, cur_mark):
     fm_path = fira[comp].path if t is None else _transform(fira[comp].path, t)
     fm = bounds(translate(fm_path, dx, dy))
     nb, nm = bounds(placed_base), bounds(cur_mark)
-    rel = ((fm[0] + fm[2]) / 2 - fb[0]) / max(fb[2] - fb[0], 1)
-    ox = nb[0] + rel * (nb[2] - nb[0]) - (nm[0] + nm[2]) / 2
+    cx = (fm[0] + fm[2]) / 2
+    if fb[0] <= cx <= fb[2]:           # over/under the base: same fraction of its width
+        tx = nb[0] + (cx - fb[0]) / max(fb[2] - fb[0], 1) * (nb[2] - nb[0])
+    elif cx > fb[2]:                   # beside it (ldot, tonos): same distance from that edge
+        tx = nb[2] + (cx - fb[2])
+    else:
+        tx = nb[0] - (fb[0] - cx)
+    ox = tx - (nm[0] + nm[2]) / 2
     if fm[1] >= fb[3] - 20:            # above the base: keep the gap over ymax
         oy = nb[3] + (fm[1] - fb[3]) - nm[1]
     elif fm[3] <= fb[1] + 20:          # below: keep the gap under ymin
@@ -134,6 +154,77 @@ def _fallback(comp, base_name, dx, dy, t, placed_base, cur_mark):
         rely = ((fm[1] + fm[3]) / 2 - fb[1]) / max(fb[3] - fb[1], 1)
         oy = nb[1] + rely * (nb[3] - nb[1]) - (nm[1] + nm[3]) / 2
     return ox, oy
+
+
+def _refit(t, dx, dy, new, old):
+    """Re-fit a flipped component's Fira offset to the new outline: mirror it against its own
+    advance (x) or its own ink height (y), as Fira did against its 600 cell / its ink."""
+    if t is None or old is None:
+        return dx, dy
+    (xx, _), (_, yy) = t
+    if xx < 0:
+        dx += new.adv - old.adv
+    if yy < 0:
+        (_, n0, _, n1), (_, o0, _, o1) = bounds(new.path), bounds(old.path)
+        dy += (n0 + n1) - (o0 + o1)
+    return dx, dy
+
+
+def _fit_box(path, base, bdx, old):
+    """Advance = base advance, but ink may overhang the box by at most OVERHANG beyond what the
+    base itself overhangs; past that the box grows (Greek tonos caps, ldot's dot).
+    Zero-width marks keep adv 0 and Fira's ink centre (Neue marks sit left of the origin,
+    Fira's in the cell). A spacing glyph built on a mark (psili U+1FBF) gets SB each side."""
+    if is_empty(path):
+        return path, base.adv
+    x0, _, x1, _ = bounds(path)
+    if old is not None and old.adv == 0:
+        ox0, _, ox1, _ = bounds(old.path)
+        return translate(path, (ox0 + ox1 - x0 - x1) / 2), 0
+    if base.adv == 0:
+        return translate(path, SB - x0), x1 - x0 + 2 * SB
+    adv = base.adv
+    bx0, _, bx1, _ = bounds(base.path)
+    lo, hi = min(0, bx0 + bdx) - OVERHANG, max(adv, bx1 + bdx) + OVERHANG
+    if x0 < lo:
+        path, adv, x1 = translate(path, lo - x0), adv + (lo - x0), x1 + (lo - x0)
+    if x1 > hi:
+        adv += x1 - hi
+    return path, adv
+
+
+def _liga_parts(name):
+    """Component chars of an `a_b_c.liga*` name, else None."""
+    stem = name.split(".")[0]
+    return stem.split("_") if ".liga" in name and "_" in stem else None
+
+
+def _ligature(g, ts, parts, out, fira):
+    """S6 contract: stands at the last char, adv = adv(last), art spans [-(adv(a)+adv(b)), adv(c)].
+    Each component keeps its ink centre at the same spot of the same char cell as in Fira."""
+    n = len(parts)
+    advs = [out[p].adv if p in out and out[p].adv else C.MONO_ADV for p in parts]
+    starts = [-sum(advs[:-1]) + sum(advs[:i]) for i in range(n)]
+
+    def xmap(x):
+        f = x + C.MONO_ADV * (n - 1)  # Fira's art starts at -600*(n-1)
+        j = min(max(int(f // C.MONO_ADV), 0), n - 1)
+        return starts[j] + (f - C.MONO_ADV * j) / C.MONO_ADV * advs[j]
+
+    path = None
+    for (comp, dx, dy), t in zip(g.components, ts):
+        cg, fg = out[comp], fira.get(comp)
+        cp = _transform(cg.path, t) if t else cg.path
+        if is_empty(cp):
+            continue
+        dx, dy = _refit(t, dx, dy, cg, fg)
+        if fg is not None:
+            fx0, _, fx1, _ = bounds(translate(_transform(fg.path, t) if t else fg.path, dx, dy))
+            x0, _, x1, _ = bounds(cp)
+            dx = xmap((fx0 + fx1) / 2) - (x0 + x1) / 2
+        q = translate(cp, dx, dy)
+        path = q if path is None else union(path, q)
+    return (path if path is not None else g.path), advs[-1]
 
 
 def _is_italic(gs):
@@ -153,6 +244,7 @@ def _is_italic(gs):
 
 def recompose(gs):
     italic = _is_italic(gs)
+    tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
     src_name = {merged: neue for neue, merged in getattr(gs, "neue_names", {}).items()}
     transforms = _fira_transforms()
     out = GlyphSet(gs).copy_meta(gs)
@@ -180,9 +272,16 @@ def recompose(gs):
         if not any(kids) or any(c not in out for c, _, _ in g.components):
             return False
         ts = transforms.get(name, [None] * len(g.components))
+        parts = _liga_parts(name)
+        if parts:
+            path, adv = _ligature(g, ts, parts, out, fira)
+            out[name] = g.with_(path=path, adv=adv, origin="built")
+            state[name] = True
+            return True
         base_name, bdx, bdy = g.components[0]
         base = out[base_name]
-        path = translate(base.path, bdx, bdy)
+        bdx, bdy = _refit(ts[0], bdx, bdy, base, fira.get(base_name))
+        path = translate(_transform(base.path, ts[0]) if ts[0] else base.path, bdx, bdy)
         shift = lambda a, ox, oy: {k: (x + ox, y + oy) for k, (x, y) in a.items() if not k.startswith("_")}
         # (anchors on the new outline, anchors on Fira's original) per placed component
         placed = [(shift(anchors_of(base_name, base), bdx, bdy), shift(fira_anchors(base_name), bdx, bdy))]
@@ -205,10 +304,11 @@ def recompose(gs):
                     break
                 if off:
                     break
-            ox, oy = off or _fallback(comp, base_name, dx, dy, t, placed_base, cp)
+            ox, oy = off or _fallback(comp, base_name, dx, dy, t, placed_base, cp, tan)
             path = union(path, translate(cp, ox, oy))
             placed.append((shift(ma, ox, oy), shift(fm, dx, dy)))
-        out[name] = g.with_(path=path, adv=base.adv, origin="built")
+        path, adv = _fit_box(path, base, bdx, fira.get(name))
+        out[name] = g.with_(path=path, adv=adv, origin="built")
         state[name] = True
         return True
 

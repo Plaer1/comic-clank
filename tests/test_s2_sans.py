@@ -70,3 +70,21 @@ def test_recompose_uses_neue_bases():
         assert g.origin == "built" and g.adv == base.adv, n
         assert g.bounds[0] == pytest.approx(base.bounds[0], abs=1) or g.bounds[0] > base.bounds[0], n
     assert gs["Amacron"].bounds[3] > gs["A"].bounds[3] + 60  # macron sits above the cap
+
+
+@pytest.mark.parametrize("w", list(C.WEIGHTS))
+@pytest.mark.parametrize("it", [False, True])
+@pytest.mark.parametrize("dys", [False, True])
+def test_bands_grow_sideways_only(w, it, dys):
+    """Bottom bands add no depth: only the base embolden may lower a glyph's bottom."""
+    gs, ne = core(w, it, dys), glyphs.neue(w, it)
+    base = (C.DYS_EMBOLDEN if dys else C.SANS_EMBOLDEN)[w] + 4 * (C.DYS_DYNAMICS if dys else C.SANS_DYNAMICS)
+    k = sans.xh_for(C.DYS_DYNAMICS if dys else C.SANS_DYNAMICS) / C.XH  # the lift scales overshoot too
+    for ch in "soealH":
+        assert gs[ch].bounds[1] >= ne[ch].bounds[1] * k - base - 1, ch
+
+
+def test_band_profile_has_no_step():
+    knots = sans.band_profile(1.0, C.DYS_XH)
+    assert all(b[0] > a[0] for a, b in zip(knots, knots[1:]))
+    assert knots[-1][1] == 0

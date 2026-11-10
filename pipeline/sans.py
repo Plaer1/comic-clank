@@ -60,19 +60,33 @@ def taller_x(p, xh):
     return remap(p, lambda x, y: (x, y * k if y <= C.XH else y + (k - 1) * C.XH))  # ascenders ride up
 
 
+def band_profile(s, xh, r=1.0):
+    """[(y, w)] knots of the sideways growth per side: 28/14 bands (mockup) joined by ramps
+    centred on the mockup band tops (0.20/0.42 xh), so there's no step and no shelf."""
+    d1, d2 = 28 * s * r, 14 * s * r
+    return [(-FAR, d1), (0.12 * xh, d1), (0.28 * xh, d2), (0.34 * xh, d2), (0.50 * xh, 0.0)]
+
+
 def bottom_weight(p, s, xh, r=1.0):
-    """Extra ink toward the baseline: heavier band low, lighter band mid (mockup 28/14 at s=1)."""
+    """Extra ink toward the baseline, grown sideways only (left, right, into counters).
+
+    Each horizontal slice between profile knots is sheared by +-w(y), w linear in the
+    slice, so outlines map exactly and adjacent slices meet. Pure x shifts never move
+    ink below the glyph's bottom or above the band.
+    """
     if s <= 0 or is_empty(p):
         return p
-    _, ymin, _, _ = bounds(p)
+    knots = band_profile(s, xh, r)
     out = p
-    for d, top in ((28 * s * r, 0.20 * xh), (14 * s * r, 0.42 * xh)):
-        if ymin >= top:
+    for (ya, wa), (yb, wb) in zip(knots, knots[1:]):
+        if wa <= 0 and wb <= 0:
             continue
-        # both bands grow the input outline. Embolden only the bottom slice; its cut edge
-        # sits far enough above `top` to be clipped away.
-        part = intersect(p, rect(-FAR, ymin - 50, FAR, top + d + 10))
-        out = union(out, intersect(embolden(part, d), rect(-FAR, ymin - 40, FAR, top)))
+        piece = intersect(p, rect(-FAR, ya, FAR, yb))
+        if is_empty(piece):
+            continue
+        k = (wb - wa) / (yb - ya)
+        for f in (1, 0.5, -0.5, -1):  # intermediate shifts keep thin parts from splitting
+            out = union(out, remap(piece, lambda x, y, f=f: (x + f * (wa + k * (y - ya)), y)))
     return out
 
 
