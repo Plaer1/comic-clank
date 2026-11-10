@@ -45,6 +45,7 @@ def build(family: str, weight: str, is_italic: bool) -> GlyphSet:
         gs = slab.slabify(_base("Bold", is_italic, False, flat=True), family, weight, is_italic)
         gs = eye.add_eye(gs, family, weight)
         gs = features.features_for(gs, family, "Bold", is_italic)
+        gs.fea += eye.fea(gs)
         return proportional.add_homoglyph_kerning(gs)
     gs = _base(weight, is_italic, f["dyslexic"])
     if f["dyslexic"]:
@@ -54,6 +55,7 @@ def build(family: str, weight: str, is_italic: bool) -> GlyphSet:
         gs = serif.serifize(gs, weight, is_italic)
     gs = eye.add_eye(gs, family, weight)
     gs = features.features_for(gs, family, weight, is_italic)
+    gs.fea += eye.fea(gs)
     if not f["mono"]:
         gs = proportional.add_homoglyph_kerning(gs)  # after features_for: it replaces group lists
     return gs

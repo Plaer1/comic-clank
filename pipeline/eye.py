@@ -37,3 +37,18 @@ def add_eye(gs, family, weight):
         if name not in out.order:
             out.order.append(name)
     return out
+
+
+# Typed shortcuts (owner-chosen spelling). Longest first, so _dark wins.
+SHORTCUTS = {":clanker_eyeluminatti_dark:": "clank.eye.solid", ":clanker_eyeluminatti:": "clank.eye"}
+
+
+def fea(gs):
+    """liga rules turning each shortcut into its eye glyph. Empty if a letter is missing."""
+    cm = gs.by_unicode()
+    rules = []
+    for text, glyph in SHORTCUTS.items():
+        if glyph not in gs or any(ord(c) not in cm for c in text):
+            return ""
+        rules.append(f"    sub {' '.join(cm[ord(c)] for c in text)} by {glyph};")
+    return "\nfeature liga {\n" + "\n".join(rules) + "\n} liga;\n"

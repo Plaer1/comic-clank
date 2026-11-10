@@ -65,10 +65,10 @@ FAMILIES = {
 SLAB = dict(xh=530, width=1.02, tighten=12, stem={"Light": 125, "Regular": 150, "Bold": 180})
 
 
-# Dyslexic keeps full strength (s=1) for x-height, base weight and tracking, but the owner
-# found its bottoms too heavy ("eggplant letters"): bands and top flare use these instead.
-DYS_BAND = 0.65  # bottom-band strength at s=1 (was 1.0)
-DYS_TOP = 0.40   # top-flare strength at s=1
+# Dyslexic (owner, 2026-11-10): keep the heavy bottoms and give the top half the same
+# level of dynamics. top_flare at 1.7 grows ~54 units per stroke top, like the bands' 56.
+DYS_BAND = 1.0  # bottom-band strength at s=1
+DYS_TOP = 1.7   # top-flare strength at s=1
 
 
 def band_s(s: float) -> float:
