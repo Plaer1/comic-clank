@@ -74,3 +74,30 @@ def top_flare(p, s, xh, r=1.0, stem=72.0, steps=5):
                     out = union(out, remap(piece, lambda x, y, f=f, w=w, a=a, fa=fa, k=k:
                                            (x + f * w * (fa + k * (y - a)), y)))
     return out
+
+
+def side_growth(p, profile, steps=6):
+    """Grow ink sideways (both sides) by an eased profile [(y, units)], y ascending.
+    Pure x shifts: never moves a top or a bottom. Guard the call like any growth step."""
+    out = p
+    for (ya, wa), (yb, wb) in zip(profile, profile[1:]):
+        if wa <= 0 and wb <= 0:
+            continue
+        for i in range(steps):
+            y0, y1 = ya + (yb - ya) * i / steps, ya + (yb - ya) * (i + 1) / steps
+            w0, w1 = wa + (wb - wa) * _ease(i / steps), wa + (wb - wa) * _ease((i + 1) / steps)
+            piece = intersect(p, rect(-FAR, y0, FAR, y1))
+            if is_empty(piece):
+                continue
+            k = (w1 - w0) / (y1 - y0)
+            for f in (1, 0.5, -0.5, -1):
+                out = union(out, remap(piece, lambda x, y, f=f, y0=y0, w0=w0, k=k: (x + f * (w0 + k * (y - y0)), y)))
+    return out
+
+
+def cone(p, xh, d, top=0.6):
+    """The base look's bottoms: strokes widen smoothly from 0 at top*xh to d per side at
+    the baseline and below. No bulb, no step."""
+    if d <= 0 or is_empty(p):
+        return p
+    return side_growth(p, [(-FAR, d), (0, d), (top * xh, 0)])

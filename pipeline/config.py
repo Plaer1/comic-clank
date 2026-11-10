@@ -71,6 +71,20 @@ DYS_BAND = 1.0  # bottom-band strength at s=1
 DYS_TOP = 1.7   # top-flare strength at s=1
 
 
+# THE BASE LOOK (owner, 2026-11-10: "the PERFECT base font"): the homework sheet's
+# "DE Marker without the dyslexic extras". Values are for Regular; scale emb and cone by
+# NEUE_STEM[weight] / NEUE_STEM["Regular"] for Light and Bold. Every non-Dyslexic,
+# non-Slab family starts from this. It replaces SANS_EMBOLDEN + the bulb bands there.
+BASE = dict(
+    xh=530,        # lowercase x-height
+    emb=7.0,       # embolden per side (Regular stem 63 -> 77)
+    track=7.5,     # extra sidebearing per side
+    cone=16.0,     # dynamics.cone: sideways growth per side at the baseline
+    cone_top=0.6,  # cone starts at this share of the x-height
+    top=0.7,       # dynamics.top_flare strength (lean-in tops)
+)
+
+
 def band_s(s: float) -> float:
     """Dynamics strength to use for the bottom bands."""
     return DYS_BAND if s >= 1 else s
@@ -78,7 +92,7 @@ def band_s(s: float) -> float:
 
 def top_s(s: float) -> float:
     """Dynamics strength to use for dynamics.top_flare."""
-    return DYS_TOP if s >= 1 else s
+    return DYS_TOP if s >= 1 else BASE["top"]
 
 
 # Clank eye glyphs (the Open Clank mark): baked outlines in sources/clank-eye/eye.json.
