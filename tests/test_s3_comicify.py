@@ -11,11 +11,12 @@ from pipeline import comicify as K, config as C, geom, glyphs
 
 @pytest.fixture(scope="module")
 def cc():
-    return K.fira_glyphs("Regular", C.SANS_DYNAMICS, C.stem("Regular"))
+    return K.fira_glyphs("Regular", C.SANS_DYNAMICS)
 
 
 def _stem(gs, ch):
-    return max(geom.stem_widths(gs[gs.by_unicode()[ord(ch)]].path, 250))
+    y = 450 if ch == "H" else 350  # above the cone, below the flare, clear of H's bar
+    return max(geom.stem_widths(gs[gs.by_unicode()[ord(ch)]].path, y))
 
 
 def test_pick_wght_table():
@@ -33,12 +34,24 @@ def test_every_fira_glyph_present(cc):
 
 
 def test_stems(cc):
-    tgt = C.stem("Regular")
+    tgt = K.latin_stem("Regular", C.SANS_DYNAMICS)
+    assert tgt == pytest.approx(77)
     for ch in "lH":
         assert _stem(cc, ch) == pytest.approx(tgt, rel=0.05), ch
-    # Latin core adds the mockup's +4s base per side; Fira's o runs a little heavy
-    _, eff, _ = K.plan("Regular", C.SANS_DYNAMICS, tgt)
-    assert _stem(cc, "o") == pytest.approx(eff, rel=0.07)
+    assert _stem(cc, "o") == pytest.approx(tgt, rel=0.08)  # Fira's o runs a little heavy
+    assert K.latin_stem("Regular", 1.0) == pytest.approx(63 + 2 * 12.5)
+    assert K.latin_stem("Bold", 0.0) == pytest.approx(C.stem("Bold", flat=True)) and K.xh_target(0.0) == C.XH
+
+
+def test_base_look(cc):
+    cm = cc.by_unicode()
+    assert cc[cm[ord("x")]].bounds[3] == pytest.approx(C.BASE["xh"], abs=3)
+    l = cc[cm[ord("l")]].path
+    w = lambda y: max(geom.stem_widths(l, y))
+    assert w(20) > w(350) + 20            # cone: wider at the foot (Latin l: 108 vs 78)
+    assert w(20) >= w(120) >= w(250) >= w(350) - 0.5
+    H = cc[cm[ord("H")]].path
+    assert max(geom.stem_widths(H, 20)) == pytest.approx(77 + 2 * C.BASE["cone"], rel=0.08)
 
 
 def test_exempt_tiling(cc):
@@ -70,9 +83,9 @@ def test_corners_rounded(cc):
 def test_bottom_weight_grows_sideways_only():
     p = K.bottom_weight(geom.rect(0, 0, 100, 600), 1.0, 545)
     assert geom.bounds(p) == pytest.approx((-K.LOW_W, 0, 100 + K.LOW_W, 600), abs=0.5)
-    assert max(geom.stem_widths(p, 0.42 * 545 + 5)) == pytest.approx(100, abs=0.5)  # nothing above band top
-    w = [max(geom.stem_widths(p, y)) for y in range(80, 230, 10)]
-    assert all(a >= b for a, b in zip(w, w[1:])) and max(a - b for a, b in zip(w, w[1:])) < 6  # tapered, no step
+    assert max(geom.stem_widths(p, K.BAND[1] * 545 + 5)) == pytest.approx(100, abs=0.5)  # nothing above the ramp
+    w = [max(geom.stem_widths(p, y)) for y in range(40, 300, 10)]
+    assert all(a >= b - 0.01 for a, b in zip(w, w[1:])) and max(a - b for a, b in zip(w, w[1:])) < 5  # eased, no step
 
 
 @pytest.mark.parametrize("s,dys", [(C.SANS_DYNAMICS, False), (C.DYS_DYNAMICS, True)])
@@ -80,7 +93,7 @@ def test_no_area_dropouts_twice(s, dys):
     """skia ops occasionally drop contours; bottom weight + rounding must never lose >5% of a glyph."""
     for _ in range(2):
         K.fira_glyphs.cache_clear()
-        cc = K.fira_glyphs("Regular", s, C.stem("Regular", dys))
+        cc = K.fira_glyphs("Regular", s)
         bad = [n for n, a in cc.pre_area.items() if a and K._area(cc[n].path) < 0.95 * a]
         # processed glyphs' counters must not render filled (exempt glyphs are raw Fira, never in pre_area)
         bad += [n for n in cc.pre_area if not geom.is_empty(cc[n].path)
@@ -95,3 +108,78 @@ def test_sound_flags_filled_counter():
     o.draw(filled.getPen())
     i.draw(filled.getPen())  # same winding as the outer: renders as a blob
     assert K._sound(geom.difference(o, i), 7500) and not K._sound(filled, 7500)
+
+
+# ---------- round 2: top flare, operator sizing, ligature axis ----------
+
+@pytest.fixture(scope="module")
+def latin():
+    """Neue operators at the base weight (emb per side); independent of sans.py's stage of work."""
+    emb = C.BASE["emb"]
+    return glyphs.neue("Regular", False).mapped(lambda g: g.with_(path=geom.embolden(g.path, emb)))
+
+
+def _size(g):
+    x0, y0, x1, y1 = g.bounds
+    return x1 - x0, y1 - y0
+
+
+def _runs_x(p, x):
+    """(y0, y1) ink runs on the vertical line at x."""
+    sec = geom.intersect(p, geom.rect(x - 1, -5000, x + 1, 5000))
+    return [v for c in sorted(sec.contours, key=lambda c: c.bounds[1]) for v in (c.bounds[1], c.bounds[3])]
+
+
+def test_top_flare_on_letters_only(cc):
+    cm = cc.by_unicode()
+    for u in (0x397, 0x41D, 0x43F):  # Greek Eta, Cyrillic En, pe: stroke tops lean left
+        p = cc[cm[u]].path
+        top = cc[cm[u]].bounds[3]
+        left = lambda y: min(c.bounds[0] for c in geom.intersect(p, geom.rect(-5000, y - 1, 5000, y + 1)).contours)
+        mid = 345  # above the cone, below the flare
+        assert left(mid) - left(top - 45) > 8, hex(u)   # top-left sticks out past the stem
+    x0, y0, x1, y1 = cc[cm[0x2192]].bounds                # arrows and operators stay symmetric
+    runs = geom.stem_widths(cc[cm[0x2192]].path, (y0 + y1) / 2 + 60), geom.stem_widths(cc[cm[0x2192]].path, (y0 + y1) / 2 - 60)
+    assert max(runs[0]) == pytest.approx(max(runs[1]), abs=6)
+
+
+def test_operators_match_neue_size(cc, latin):
+    lm, cm = latin.by_unicode(), cc.by_unicode()
+    for ch in "=<>":  # Fira's own = < > (same recipe as every Fira-only relation and ligature)
+        (w0, h0), (w1, h1) = _size(latin[lm[ord(ch)]]), _size(cc[cm[ord(ch)]])
+        assert w1 == pytest.approx(w0, rel=0.08) and h1 == pytest.approx(h0, rel=0.08), ch
+    eq, plus = _size(latin[lm[ord("=")]]), _size(latin[lm[ord("+")]])
+    assert _size(cc["equal_equal.liga"])[1] == pytest.approx(eq[1], rel=0.08)
+    assert _size(cc["equal_middle.seq"])[1] == pytest.approx(eq[1], rel=0.08)
+    assert _size(cc["plus_plus.liga"])[1] == pytest.approx(plus[1], rel=0.08)
+    assert _size(cc["plus_plus.liga"])[0] == pytest.approx(2 * plus[0], rel=0.08)
+    for n in ("equal_equal.liga", "plus_plus.liga", "notequal", "arrowright"):
+        _, y0, _, y1 = cc[n].bounds
+        assert (y0 + y1) / 2 == pytest.approx(K.NEUE_AXIS, abs=14), n
+    # bars are as thick as the Latin = bars
+    def bar(g):
+        r = _runs_x(g.path, (g.bounds[0] + g.bounds[2]) / 2)
+        return [b - a for a, b in zip(r[::2], r[1::2])]
+    assert bar(cc["equal_equal.liga"]) == pytest.approx(bar(latin[lm[ord("=")]]), abs=4)
+
+
+def test_ligature_parts_keep_their_place(cc):
+    # cv30 full-height bars span the line; their = sits where equal_middle.seq's does
+    ref = _runs_x(cc["equal_middle.seq"].path, 300)
+    for n in ("bar_equal_middle.seq.cv30", "bar_bar_equal_middle.seq.cv30"):
+        g = cc[n]
+        assert g.bounds[1] == pytest.approx(C.DESCENT, abs=0.5) and g.bounds[3] == pytest.approx(C.ASCENT, abs=0.5)
+        assert _runs_x(g.path, 550) == pytest.approx(ref, abs=1.5), n
+    # <!-- : the ! stays a full-height ! on the baseline, < and -- stay on the math axis
+    g = cc["less_exclam_hyphen_hyphen.liga"]
+    assert g.bounds[3] == pytest.approx(C.CAP, abs=8) and -30 <= g.bounds[1] <= 0  # bottom is the < tip
+    y0, y1 = _runs_x(g.path, 0)   # the -- bar
+    assert (y0 + y1) / 2 == pytest.approx(K.NEUE_AXIS, abs=6)
+
+
+def test_seq_bars_flush_and_even(cc):
+    for n in ("equal_middle.seq", "hyphen_middle.seq", "bar_hyphen_middle.seq", "less_hyphen_start.seq"):
+        g = cc[n]
+        mid = _runs_x(g.path, 500)
+        for x in ([g.bounds[0] + 1] if g.bounds[0] < 0 else []) + ([g.bounds[2] - 1] if g.bounds[2] > 600 else []):
+            assert _runs_x(g.path, x) == pytest.approx(mid, abs=1.0), (n, x)

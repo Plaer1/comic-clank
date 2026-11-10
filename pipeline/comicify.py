@@ -7,10 +7,12 @@ Contract:
     strength `s`. Box drawing / blocks / braille / powerline stay sharp and
     keep their tiling geometry. Widths stay Fira's (600 per cell); S4/S7 respace.
 
-Per glyph: pick the Fira wght whose `l` stem matches the target (thin below wght 300),
-map Fira's vertical proportions onto CC's (cap, x-height, math axis), add the
-mockup's bottom weighting, then round corners (morphological open + close) with a
-guard that backs off the radius when rounding would erase or fill a feature.
+Round 3 (config.BASE): the stem follows the new Latin base (Regular 77), not `target_stem`.
+Per glyph: pick the Fira wght whose stems match (thin below wght 300), map Fira's vertical
+proportions onto CC's (cap, x-height 530, math axis; operators sized to Neue's), add the
+base look's cone bottoms and lean-in tops (Dyslexic, s = 1: bulb bands and flare 1.7),
+then round corners (morphological open + close) with a guard that backs off the radius
+when rounding would erase or fill a feature. Ink-adding steps are area/winding guarded.
 Cell-tiling edges (ligature .seq joins, full-height bars) are extruded before and
 clipped after, so they stay flush. Exempt cell-filling glyphs only get the line-box map.
 
@@ -24,6 +26,7 @@ import pathops
 from fontTools.pens.basePen import BasePen
 
 from . import config as C, glyphs
+from .dynamics import cone, top_flare
 from .geom import (bounds, clean, embolden, intersect, is_empty, offset, rect, remap,
                    stem_widths, thin, translate, union)
 from .glyphs import GlyphSet
@@ -39,11 +42,20 @@ NEUE_ASC, NEUE_AXIS = 681.0, 244.0
 FIRA_BOX = (-300.0, 900.0)
 
 ROUND_K = 0.35        # corner radius = ROUND_K * target stem
-BASE_DYN = 4.0        # mockup dynamics(): base embolden emb + 4*s per side
-LOW_W, MID_W = 28.0, 14.0   # mockup bottom_weight() offsets at s=1, Regular
+LOW_W = 28.0          # bottom weight per side at the foot, s=1, Regular (mockup)
+BAND = (0.10, 0.52)   # foot ramp as fractions of the x-height (mirrors sans.BAND)
+BAND_STEPS = 20
 NEUE_LHO = 1.016      # Neue mean(l, H, o) / l stem, all weights (measured)
 
 OPS = {"hyphen", "equal", "less", "greater", "plus", "asciitilde"}  # ligature parts on the math axis
+# Operator sizing (round 2): Fira's operators are bigger than Neue's. Skeleton ratios
+# Neue/Fira, (x, y), measured on = < > (relations) and + (plus); weight-independent.
+# Stroke weight lost to the scale is put back by an offset (see _op_boost).
+OP_SCALE = (0.935, 0.875)
+PLUS_SCALE = (0.71, 0.675)
+# Ligature parts that are text, not operators: they keep their baseline/cap position.
+TEXT_PARTS = {"exclam", "question", "numbersign", "dollar", "period"}
+FLARE_CATS = ("L", "N", "P", "Sc")  # top flare: letters, digits, punctuation, currency (not Sm/So/Sk)
 
 EXEMPT_RANGES = [
     (0x2500, 0x259F),    # box drawing, blocks, shades
@@ -61,7 +73,8 @@ def _exempt_u(u):
 
 
 def xh_target(s):
-    return C.XH + (C.DYS_XH - C.XH) * s
+    """Lowercase x-height, as sans.xh_for: base look, Dyslexic at s >= 1, Neue's at s <= 0 (flat)."""
+    return C.XH if s <= 0 else C.xh(s >= 1)
 
 
 def pick_wght(stem):
@@ -107,7 +120,7 @@ def _maps(s):
     xh = xh_target(s)
     return {
         "other": lambda y: y * k,
-        "axis": lambda y: NEUE_AXIS + (y - FIRA_AXIS) * k,
+        "text": lambda y: y * k,
         "lower": _pwl([(0, 0), (FIRA_XH, xh), (FIRA_ASC, NEUE_ASC + xh - C.XH)]),
         "vtile": _line_map(),
         "exempt": _line_map(),
@@ -137,7 +150,7 @@ def _classify(fira):
 
     for n, g in fira.items():
         base = n.split(".")[0]
-        if "." in n and (n.endswith((".liga", ".seq")) or ".liga." in n or ".seq." in n):
+        if _is_lig(n):
             cls[n] = "axis" if OPS & set(base.split("_")) else "other"
         elif not g.unicodes and base in fira and base != n and fira[base].unicodes:
             cls[n] = own(fira[base])
@@ -187,23 +200,120 @@ def _extrude(p, edges, length=150.0):
     return p
 
 
+def _parts(name):
+    return name.split(".")[0].split("_")
+
+
+def _is_lig(name):
+    return "." in name and (name.endswith((".liga", ".seq")) or ".liga." in name or ".seq." in name)
+
+
+def _groups(p):
+    """Raw contours grouped as outer + its holes (hole -> outer whose bounds overlap it most)."""
+    cs = [(c, c.bounds) for c in p.contours]
+    if len(cs) < 2:
+        return [p]
+    cw = max(cs, key=lambda c: abs(c[0].area))[0].clockwise
+    outers = [[c, b, [c]] for c, b in cs if c.clockwise == cw]
+    for c, b in cs:
+        if c.clockwise != cw:
+            def overlap(o, b=b):
+                ob = o[1]
+                return max(0.0, min(b[2], ob[2]) - max(b[0], ob[0])) * max(0.0, min(b[3], ob[3]) - max(b[1], ob[1]))
+            max(outers, key=overlap)[2].append(c)
+    out = []
+    for _, _, members in outers:
+        q = pathops.Path()
+        for c in members:
+            c.draw(q.getPen())
+        out.append(q)
+    return out
+
+
+def _group_kinds(groups, vt, text):
+    """axis | text | vtile per contour group of an operator ligature.
+    vtile: spans to the cell top/bottom (cv30 bars). text: an uncentred part that sits on the
+    baseline, descends, or reaches cap height (! ? # $ .), and doesn't touch operator ink."""
+    kinds = []
+    for q in groups:
+        x0, y0, x1, y1 = bounds(q)
+        if vt and (y0 < FIRA_BOX[0] + 0.5 or y1 > FIRA_BOX[1] - 0.5):
+            kinds.append("vtile")
+        elif (text and abs((y0 + y1) / 2 - FIRA_AXIS) > 12 and x1 - x0 < C.MONO_ADV
+              and (-25 <= y0 <= 5 or y0 < -120 or y1 >= FIRA_CAP - 0.5)):
+            kinds.append("text")
+        else:
+            kinds.append("axis")
+    ops = [q for q, k in zip(groups, kinds) if k == "axis"]
+    for i, (q, k) in enumerate(zip(groups, kinds)):
+        if k == "text" and any(not is_empty(intersect(q, o)) for o in ops):
+            kinds[i] = "axis"  # merged with operator ink (e.g. $ ticks in ss04): move together
+    return kinds
+
+
+def _flare_ok(name, g, fira, c):
+    """Top flare goes on letter-like glyphs only: every part is a letter, digit, punctuation
+    or currency sign. Operators, arrows, shapes (Sm/So), accents and marks stay symmetric."""
+    if c not in ("lower", "other") or g.mark:
+        return False
+
+    def cat(part):
+        us = fira[part].unicodes if part in fira else []
+        return unicodedata.category(chr(us[0])) if us else ""
+
+    if g.unicodes:
+        cats = [unicodedata.category(chr(g.unicodes[0]))]
+    else:
+        cats = [cat(part) for part in _parts(name)]
+    return all(k.startswith(FLARE_CATS) for k in cats)
+
+
 # ---------- styling ----------
 
+def _ease(t):
+    t = min(1.0, max(0.0, t))
+    return t * t * (3 - 2 * t)
+
+
+def band_width(y, s, xh, k=1.0):
+    """Sideways growth per side at height y: LOW_W*s*k at the foot, easing (smoothstep) to 0
+    over BAND. Same ramp as the Latin core (sans.band_width), so both halves of the family
+    carry the same bottom weight."""
+    return LOW_W * s * k * (1 - _ease((y - BAND[0] * xh) / ((BAND[1] - BAND[0]) * xh)))
+
+
 def bottom_weight(p, s, xh, k=1.0):
-    """Mockup bottom_weight() intent: heavier low band, lighter mid band; k scales offsets per weight.
-    Ink grows sideways only (also into counters), never below the glyph's ymin or above the band top.
-    The growth tapers through the top of each band, so it leaves no shelf or step."""
+    """Extra ink toward the baseline, grown sideways only (left, right, into counters).
+    The band is cut into BAND_STEPS slices; each slice is sheared by +-w(y), w linear in the
+    slice, so straight stems and curves follow the same eased ramp and slices meet exactly.
+    Pure x shifts: nothing moves below the glyph's bottom or above the band."""
     if s <= 0 or is_empty(p):
         return p
     _, ymin, _, _ = bounds(p)
-    lo, mid, top = LOW_W * s * k, MID_W * s * k, 0.42 * xh
-    if ymin >= top:
+    ya, yb = BAND[0] * xh, BAND[1] * xh
+    if ymin >= yb:
         return p
-    d = _pwl([(min(ymin, 0.14 * xh) - 1, lo), (0.14 * xh, lo), (0.20 * xh, mid), (0.36 * xh, mid), (top, 0.0)])
-    band = intersect(p, rect(-5000, ymin - 1, 5000, top))
-    for t in (-1.0, -0.5, 0.5, 1.0):  # horizontal Minkowski sweep; exact while ink is wider than d/2
-        band_t = remap(band, lambda x, y, t=t: (x + t * max(0.0, d(min(y, top))), y))
-        p = _grow(union, p, band_t)
+    ys = [min(ymin, ya) - 1] + [ya + (yb - ya) * i / BAND_STEPS for i in range(BAND_STEPS + 1)]
+    shifted = {t: pathops.Path() for t in (-1.0, -0.5, 0.5, 1.0)}  # half shifts keep thin parts whole
+    for a, b in zip(ys, ys[1:]):
+        if b <= ymin:
+            continue
+        piece = intersect(p, rect(-5000, a, 5000, b))
+        if is_empty(piece):
+            continue
+        wa, wb = band_width(a, s, xh, k), band_width(b, s, xh, k)
+        for t, q in shifted.items():
+            q.addPath(remap(piece, lambda x, y, t=t: (x + t * (wa + (wb - wa) * (y - a) / (b - a)), y)))
+    for q in shifted.values():
+        if not is_empty(q):
+            p = _grow(union, p, q)
+    return p
+
+
+def _vsweep(p, d):
+    """Grow ink up and down by d (sideways not at all): thickens bars, leaves stems alone."""
+    for t in (-1.0, 1.0):
+        p = union(p, translate(p, 0, t * d))
     return p
 
 
@@ -232,6 +342,8 @@ def _grow(fn, p, *a):
             q = translate(q, -dx, -dy) if dx else q
         except pathops.PathOpsError:
             continue
+        if not _sound(q, a0):
+            q = clean(q)  # a mis-wound but correctly filled result: simplifying rewinds it
         if _sound(q, a0):
             FAILS["retried"] += bool(dx)
             return q
@@ -328,15 +440,22 @@ def sharp_corners(p, max_angle=100.0, min_seg=2.0):
 
 # ---------- main ----------
 
-def plan(weight, s, target_stem):
-    """(per-weight scale, effective stem incl. the Latin core's +4s base, Fira wght)."""
+def latin_stem(weight, s):
+    """The Latin core's mid `l` stem (config.stem): base look 77*r, Dyslexic at s >= 1,
+    the flat Slab base at s <= 0."""
+    return C.stem(weight, s >= 1, flat=s <= 0)
+
+
+def plan(weight, s, target_stem=None):
+    """(per-weight scale, stem to match, Fira wght). `target_stem` is ignored: the stem
+    follows the new base (config.BASE) or Dyslexic, not the old config.stem()."""
     k_w = C.NEUE_STEM[weight] / C.NEUE_STEM["Regular"]
-    eff = target_stem + 2 * BASE_DYN * s * k_w
+    eff = latin_stem(weight, s)
     return k_w, eff, pick_wght(eff)
 
 
 @lru_cache(maxsize=None)
-def fira_glyphs(weight, s, target_stem):
+def fira_glyphs(weight, s, target_stem=None):
     k_w, eff, wght = plan(weight, s, target_stem)
     src = glyphs.fira(wght)
     want = eff * NEUE_LHO
@@ -349,9 +468,17 @@ def fira_glyphs(weight, s, target_stem):
     sharp_src = glyphs.fira(300.0) if wght == 300 else src  # exempt glyphs: never thinned
     xh = xh_target(s)
     maps = _maps(s)
-    r = ROUND_K * target_stem
+    r = ROUND_K * eff
     cls = _classify(src)
     min_run = 0.5 * l_stem(src)
+
+    # operator stroke boost: CC bar thickness (Neue hyphen + this weight's embolden) minus
+    # what Fira's bar keeps after the vertical scale. Per side.
+    neue = glyphs.neue(weight, False)
+    hy = neue[neue.by_unicode()[0x2D]].bounds
+    bar_cc = hy[3] - hy[1] + eff - C.NEUE_STEM[weight]
+    fy = src[src.by_unicode()[0x2D]].bounds
+    bar_fira, stem_fira = fy[3] - fy[1], l_stem(src)
 
     out, pre_area = GlyphSet(), {}
     for n, g in src.items():
@@ -365,23 +492,55 @@ def fira_glyphs(weight, s, target_stem):
             out[n] = g
             continue
         edges = tile_edges(p, min_run)
-        if any(e in "bt" for e, _ in edges):
-            c = "vtile"
+        vt = any(e in "bt" for e, _ in edges)
+        lig, parts = _is_lig(n), set(_parts(n))
+        sx, sy = (PLUS_SCALE if parts == {"plus"} else OP_SCALE) if c == "axis" else (1.0, 1.0)
         if edges:
-            p = _extrude(p, edges)
-        if delta:
-            p = offset(p, delta)
-        f = maps[c]
-        p = remap(p, lambda x, y: (x, f(y)))
+            sx = 1.0  # joins to neighbour cells must stay put
+        cx = C.MONO_ADV - C.MONO_ADV / 2 * len(_parts(n)) if lig else g.adv / 2
+        if c == "axis" and lig and (vt or parts & TEXT_PARTS):
+            groups = _groups(p)
+            kinds = _group_kinds(groups, vt, bool(parts & TEXT_PARTS))
+        else:
+            groups, kinds = [p], ["vtile" if vt else c]
+        line = maps["vtile"]
+        medges = [(side, line(v) if side in "bt" else v) for side, v in edges]
+        acc = None
+        for q, kind in zip(groups, kinds):
+            gb = bounds(q)
+            mine = [m for (side, v), m in zip(edges, medges) if abs(gb["lbrt".index(side)] - v) < 0.5]
+            if kind == "axis":
+                q = remap(q, lambda x, y: (cx + (x - cx) * sx, NEUE_AXIS + (y - FIRA_AXIS) * sy))
+                # Fira's bars are thinner than its stems and Neue is monoline: stems get `d`
+                # all round, bars the rest as a vertical-only sweep
+                d = (eff - stem_fira * sx) / 2
+                up = max(0.0, (bar_cc - bar_fira * sy) / 2 - d)
+            else:
+                f, dx = maps[kind], ((gb[0] + gb[2]) / 2 - cx) * (sx - 1)
+                q = remap(q, lambda x, y: (x + dx, f(y)))
+                d, up = delta, 0.0
+            if mine:
+                q = _extrude(q, mine)
+            if abs(d) >= 0.75:
+                q = offset(q, d)
+            if up >= 0.75:
+                q = _grow(_vsweep, q, up)
+            acc = q if acc is None else _grow(union, acc, q)
+        p = acc
         box = None
-        if edges:
+        if medges:
             box = [-5000, -5000, 5000, 5000]
-            for side, v in edges:
-                box["lbrt".index(side)] = f(v) if side in "bt" else v
+            for side, v in medges:
+                box["lbrt".index(side)] = v
             box = rect(*box)
         pre_area[n] = _area(intersect(p, box) if box else p)
-        if c != "vtile":
-            p = bottom_weight(p, s, xh, k_w)
+        if "vtile" not in kinds:
+            if s >= 1:   # Dyslexic keeps the bulb bands; the base look has the soft cone
+                p = bottom_weight(p, C.band_s(s), xh, k_w)
+            elif s > 0:  # s <= 0 is the flat Slab base: no bottom growth, no flare
+                p = _grow(cone, p, xh, C.BASE["cone"] * k_w, C.BASE["cone_top"])
+            if s > 0 and not edges and _flare_ok(n, g, src, c):
+                p = _grow(top_flare, p, C.top_s(s), xh, k_w, eff)
         p = round_safe(p, r)
         if box:
             p = intersect(p, box)
@@ -422,21 +581,113 @@ def _wide(gs, names):
     return out
 
 
+SPECIMEN = [
+    ("Latin (Neue-derived, sans.latin_core)", "Hamburgefonstiv jazz 0123456789"),
+    ("Greek", "Ηλεκτρονικός υπολογιστής ΑΒΓΔΕΖΗΘ"),
+    ("Greek", "ΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ αβγδεζηθικλμνξοπρστυφχψω"),
+    ("Cyrillic", "Съешь же ещё этих мягких булок"),
+    ("Cyrillic", "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"),
+    ("Cyrillic", "абвгдежзийклмнопрстуфхцчшщъыьэюя"),
+    ("Latin | Greek | Cyrillic lookalikes", "HΗН nηп oοо pρр TΤТ EΕЕ KΚК aа eе cс xх yу MΜМ"),
+    ("Symbols", "←↑→↓↔ ∀∂∃∅∇∈∑∏√∞∫≈≠≡≤≥ €£¥₹₽₿ ±×÷−+=<>~"),
+]
+SPEC_LIGS = ["hyphen_greater", "equal_greater", "less_hyphen", "equal_equal", "equal_equal_equal", "exclam_equal",
+             "less_equal", "greater_equal", "plus_plus", "plus_plus_plus", "less_exclam_hyphen_hyphen",
+             "question_equal", "numbersign_equal", "less_dollar_greater", "period_period_equal", "colon_equal",
+             "less_bar_greater", "bar_greater", "less_slash_greater", "slash_slash", "asterisk_asterisk",
+             "ampersand_ampersand", "bar_bar", "w_w_w", "less_asciitilde", "hyphen_hyphen_greater"]
+SPEC_SEQS = [["equal_start.seq", "equal_middle.seq", "bar_equal_middle.seq", "equal_middle.seq", "greater_equal_end.seq"],
+             ["less_hyphen_start.seq", "hyphen_middle.seq", "bar_hyphen_middle.seq", "hyphen_middle.seq", "hyphen_end.seq"],
+             ["equal_start.seq", "bar_equal_middle.seq.cv30", "bar_bar_equal_middle.seq.cv30", "equal_end.seq"],
+             ["hyphen_start.seq", "bar_hyphen_middle.seq.cv30", "bar_bar_hyphen_middle.seq.cv30", "hyphen_end.seq"],
+             ["exclam_equal_middle.seq", "equal_middle.seq", "slash_equal_middle.seq", "equal_end.seq"]]
+
+
+def _latin_ref(weight, s):
+    """The Latin core the specimen sets the Fira glyphs beside."""
+    from . import sans
+    return sans.latin_core(weight, False, s, (C.DYS_EMBOLDEN if s >= 1 else C.SANS_EMBOLDEN)[weight])
+
+
+def specimen(weight, s, px=130):
+    """Big-type page: Fira-derived Greek, Cyrillic, symbols and ligatures beside the Latin core."""
+    from fontTools.pens.svgPathPen import SVGPathPen
+    from . import proof, sans
+    cc = fira_glyphs(weight, s)
+    lat = _latin_ref(weight, s)
+    cm, lm = cc.by_unicode(), lat.by_unicode()
+    top, bottom, xh = 1000, 300, xh_target(s)
+
+    def d(path):
+        pen = SVGPathPen(None)
+        path.draw(pen)
+        return pen.getCommands()
+
+    def line(items):
+        """items: (GlyphSet, name, cells drawn leftward before the glyph's own cell)."""
+        parts, x = [], 0.0
+        for gs, n, back in items:
+            g = gs[n]
+            x += back * C.MONO_ADV
+            if not is_empty(g.path):
+                parts.append(f'<path transform="translate({x:.1f},0) scale(1,-1)" d="{d(g.path)}"/>')
+            x += g.adv
+        guides = "".join(f'<line x1="0" x2="{x:.0f}" y1="{-y:.0f}" y2="{-y:.0f}"/>' for y in (0, xh, C.CAP))
+        h = px * (top + bottom) / C.UPM
+        return (f'<svg viewBox="0 {-top} {max(x, 1):.0f} {top + bottom}" height="{h:.0f}" '
+                f'width="{h * x / (top + bottom):.0f}"><g class="guides">{guides}</g>{"".join(parts)}</svg>')
+
+    rows = []
+    for label, text in SPECIMEN:
+        items = []
+        for ch in text:
+            u = ord(ch)
+            if u in lm and not (0x370 <= u <= 0x52F):
+                items.append((lat, lm[u], 0))
+            elif u in cm:
+                items.append((cc, cm[u], 0))
+            elif ch == " ":
+                items.append((cc, "space", 0))
+        rows.append((label, line(items)))
+    for i in range(0, len(SPEC_LIGS), 9):
+        names = [f"{n}.liga" for n in SPEC_LIGS[i:i + 9] if f"{n}.liga" in cc]
+        items = []
+        for n in names:
+            items += [(cc, n, len(_parts(n)) - 1), (cc, "space", 0)]
+        rows.append(("Ligatures", line(items)))
+    for seq in SPEC_SEQS:
+        rows.append(("Sequence pieces (joins must be flush): " + " ".join(seq), line([(cc, n, 0) for n in seq if n in cc])))
+    body = "".join(f"<section><h2>{label}</h2><div class='scroll'>{svg}</div></section>" for label, svg in rows)
+    out = proof.PROOFS / "s3" / f"specimen-{weight.lower()}-s{s:g}.html"
+    out.write_text(f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>S3 specimen {weight} s={s:g}</title>
+<style>
+:root{{--bg:#fbf8f2;--ink:#1d1b18;--muted:#6d665c;--line:#d9d0c0}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#16151a;--ink:#f1ede6;--muted:#a39d93;--line:#3a3742}}}}
+body{{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,sans-serif}}
+h1{{font-size:18px}} h2{{font-size:12px;margin:14px 0 0;color:var(--muted);font-weight:500}}
+.scroll{{overflow-x:auto}} svg{{display:block;fill:var(--ink)}}
+.guides line{{stroke:var(--line);stroke-width:3}}
+</style></head><body><h1>S3 specimen: {weight}, s={s:g} (Fira wght {cc.fira_wght:.0f}); guides at baseline, x-height, cap</h1>
+{body}</body></html>""")
+    return out
+
+
 def _main():
     import time
     from . import proof
 
-    print("weight  s     wght  target  l     H     o    (stem at y=250)")
+    print("weight  s     wght  target  l     H     o    (stem at y=350, H at 450: above the cone/bands, below the flare)")
     for weight in C.NEUE_STEM:
         for s in (C.SANS_DYNAMICS, C.DYS_DYNAMICS):
             dys = s == C.DYS_DYNAMICS
-            tgt = C.stem(weight, dys)
+            tgt = latin_stem(weight, s)
             t = time.time()
             fira_glyphs.cache_clear()
-            cc = fira_glyphs(weight, s, tgt)
+            cc = fira_glyphs(weight, s)
             dt = time.time() - t
             cm = cc.by_unicode()
-            m = [max(stem_widths(cc[cm[ord(ch)]].path, 250), default=0) for ch in "lHo"]
+            m = [max(stem_widths(cc[cm[ord(ch)]].path, 450 if ch == "H" else 350), default=0) for ch in "lHo"]
             print(f"{weight:7} {s:4} {cc.fira_wght:6.1f} {tgt:6.1f} "
                   + " ".join(f"{v:5.1f}" for v in m) + f"   {dt:5.1f}s")
             if dys:
@@ -462,6 +713,7 @@ def _main():
             path = proof.write_proof(f"s3/{weight.lower()}.html", f"S3 comicify {weight}", rows,
                                      sample="Hamburgefonstiv -> == <= ≠ → ∑ Ωλ Жж €")
             print("        proof", path)
+            print("        specimen", specimen(weight, s))
 
 
 if __name__ == "__main__":
