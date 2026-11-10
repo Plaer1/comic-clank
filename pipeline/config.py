@@ -43,10 +43,19 @@ WEIGHTS = {
 STYLES = [(w, it) for w in WEIGHTS for it in (False, True)]
 
 
-def stem(weight: str, dyslexic: bool = False) -> float:
-    """Target base stem (top/mid of `l`) before bottom weighting."""
-    emb = (DYS_EMBOLDEN if dyslexic else SANS_EMBOLDEN)[weight]
-    return NEUE_STEM[weight] + 2 * emb
+def stem(weight: str, dyslexic: bool = False, flat: bool = False) -> float:
+    """Mid-height stem of `l`, as sans.latin_core draws it (Regular: base 77, Dyslexic 88).
+    flat=True: the dynamics-off core the Slab families start from (Bold 106.7)."""
+    if flat:
+        return NEUE_STEM[weight] + 2 * SANS_EMBOLDEN[weight]
+    if dyslexic:
+        return NEUE_STEM[weight] + 2 * (DYS_EMBOLDEN[weight] + 4)
+    return NEUE_STEM[weight] * (1 + 2 * BASE["emb"] / NEUE_STEM["Regular"])
+
+
+def xh(dyslexic: bool = False) -> float:
+    """Lowercase x-height of the finished letters."""
+    return DYS_XH if dyslexic else BASE["xh"]
 
 
 FAMILIES = {

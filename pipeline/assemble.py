@@ -22,8 +22,7 @@ def to_ufo(gs, family: str, weight: str, italic: bool) -> ufoLib2.Font:
     i.versionMajor, i.versionMinor = C.VERSION
     i.unitsPerEm = C.UPM
     i.capHeight = C.CAP
-    i.xHeight = (C.SLAB["xh"] if C.FAMILIES[family].get("slab") else
-                 round(C.XH + (C.DYS_XH - C.XH) * (C.DYS_DYNAMICS if C.FAMILIES[family]["dyslexic"] else C.SANS_DYNAMICS)))
+    i.xHeight = C.SLAB["xh"] if C.FAMILIES[family].get("slab") else round(C.xh(C.FAMILIES[family]["dyslexic"]))
     i.ascender, i.descender = C.ASCENT, C.DESCENT
     i.openTypeHheaAscender, i.openTypeHheaDescender, i.openTypeHheaLineGap = C.ASCENT, C.DESCENT, 0
     i.openTypeOS2TypoAscender, i.openTypeOS2TypoDescender, i.openTypeOS2TypoLineGap = C.ASCENT, C.DESCENT, 0
