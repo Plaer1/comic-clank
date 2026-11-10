@@ -190,14 +190,20 @@ def _extrude(p, edges, length=150.0):
 # ---------- styling ----------
 
 def bottom_weight(p, s, xh, k=1.0):
-    """Mockup bottom_weight(): heavier low band, lighter mid band. k scales offsets per weight."""
+    """Mockup bottom_weight() intent: heavier low band, lighter mid band; k scales offsets per weight.
+    Ink grows sideways only (also into counters), never below the glyph's ymin or above the band top.
+    The growth tapers through the top of each band, so it leaves no shelf or step."""
     if s <= 0 or is_empty(p):
         return p
     _, ymin, _, _ = bounds(p)
-    for d, top in ((LOW_W * s * k, 0.20 * xh), (MID_W * s * k, 0.42 * xh)):
-        band = rect(-5000, ymin - 40, 5000, top)
-        # grow only ink already in the band: growing ink above `top` leaves detached slivers
-        p = union(p, intersect(embolden(intersect(p, band), d), band))
+    lo, mid, top = LOW_W * s * k, MID_W * s * k, 0.42 * xh
+    if ymin >= top:
+        return p
+    d = _pwl([(min(ymin, 0.14 * xh) - 1, lo), (0.14 * xh, lo), (0.20 * xh, mid), (0.36 * xh, mid), (top, 0.0)])
+    band = intersect(p, rect(-5000, ymin - 1, 5000, top))
+    for t in (-1.0, -0.5, 0.5, 1.0):  # horizontal Minkowski sweep; exact while ink is wider than d/2
+        band_t = remap(band, lambda x, y, t=t: (x + t * max(0.0, d(min(y, top))), y))
+        p = union(p, band_t)
     return p
 
 

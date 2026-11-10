@@ -65,3 +65,11 @@ def test_corners_rounded(cc):
     assert K.sharp_corners(geom.rect(0, 0, 100, 100, 20)) == 0
     for ch in "HEkz+":
         assert K.sharp_corners(cc[cc.by_unicode()[ord(ch)]].path) == 0, ch
+
+
+def test_bottom_weight_grows_sideways_only():
+    p = K.bottom_weight(geom.rect(0, 0, 100, 600), 1.0, 545)
+    assert geom.bounds(p) == pytest.approx((-K.LOW_W, 0, 100 + K.LOW_W, 600), abs=0.5)
+    assert max(geom.stem_widths(p, 0.42 * 545 + 5)) == pytest.approx(100, abs=0.5)  # nothing above band top
+    w = [max(geom.stem_widths(p, y)) for y in range(80, 230, 10)]
+    assert all(a >= b for a, b in zip(w, w[1:])) and max(a - b for a, b in zip(w, w[1:])) < 6  # tapered, no step
