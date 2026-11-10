@@ -6,6 +6,9 @@ A comic-hand font family:
 - **Comic Clank Serif**
 - **Comic Clank Mono**
 - **Comic Clank Dyslexic**
+- **Comic Clank Dyslexic Mono**
+- **Comic Clank Slab** (heavy display)
+- **Comic Clank Slab Serif** (heavy display)
 
 Status: early scaffold. No glyphs are drawn yet.
 

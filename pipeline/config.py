@@ -56,7 +56,13 @@ FAMILIES = {
     "Mono": dict(name="Comic Clank Mono", mono=True, serif=False, dyslexic=False),
     "Dyslexic": dict(name="Comic Clank Dyslexic", mono=False, serif=False, dyslexic=True),
     "DyslexicMono": dict(name="Comic Clank Dyslexic Mono", mono=True, serif=False, dyslexic=True),
+    "Slab": dict(name="Comic Clank Slab", mono=False, serif=False, dyslexic=False, slab=True),
+    "SlabSerif": dict(name="Comic Clank Slab Serif", mono=False, serif=True, dyslexic=False, slab=True),
 }
+
+# Owner-approved Slab look (sleek demo S4): Bold core at dynamics 0, x-height 530,
+# width 102%, embolden to stem, tighten per side. Weight stems are a parent default.
+SLAB = dict(xh=530, width=1.02, tighten=12, stem={"Light": 125, "Regular": 150, "Bold": 180})
 
 
 def style_name(weight: str, italic: bool) -> str:
