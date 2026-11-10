@@ -32,6 +32,7 @@ def build_style(args):
         if not ufo_only:
             subprocess.check_call(
                 ["fontmake", "-u", str(path), "-o", "otf", "ttf", "--subroutinizer", "compreffor",
+                 "--overlaps-backend", "pathops",  # outlines are already unioned; pathops is much faster
                  "--output-dir", str(FONT_DIR / fam)],
                 stdout=subprocess.DEVNULL)
         done.append(stem)

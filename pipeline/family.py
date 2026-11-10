@@ -33,7 +33,7 @@ def _base(weight: str, is_italic: bool, dys: bool) -> GlyphSet:
     latin = sans.latin_core(weight, is_italic, s, emb)
     fira = comicify.fira_glyphs(weight, s, C.stem(weight, dys))
     if is_italic:
-        fira = italic.italicize(fira)
+        fira = italic.italicize(fira, weight)
     return compose.recompose(merge(fira, latin))
 
 
