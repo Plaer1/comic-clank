@@ -178,12 +178,12 @@ def _extrude(p, edges, length=150.0):
             a = v if side == "l" else v - 1
             sec = intersect(p, rect(a, -5000, a + 1, 5000))
             sign, ref = (-1, a + 1) if side == "l" else (1, a)
-            p = union(p, remap(sec, lambda x, y, ref=ref, sign=sign: (ref + sign * abs(x - ref) * length, y)))
+            p = _grow(union, p, remap(sec, lambda x, y, ref=ref, sign=sign: (ref + sign * abs(x - ref) * length, y)))
         else:
             a = v if side == "b" else v - 1
             sec = intersect(p, rect(-5000, a, 5000, a + 1))
             sign, ref = (-1, a + 1) if side == "b" else (1, a)
-            p = union(p, remap(sec, lambda x, y, ref=ref, sign=sign: (x, ref + sign * abs(y - ref) * length)))
+            p = _grow(union, p, remap(sec, lambda x, y, ref=ref, sign=sign: (x, ref + sign * abs(y - ref) * length)))
     return p
 
 
@@ -203,7 +203,39 @@ def bottom_weight(p, s, xh, k=1.0):
     band = intersect(p, rect(-5000, ymin - 1, 5000, top))
     for t in (-1.0, -0.5, 0.5, 1.0):  # horizontal Minkowski sweep; exact while ink is wider than d/2
         band_t = remap(band, lambda x, y, t=t: (x + t * max(0.0, d(min(y, top))), y))
-        p = union(p, band_t)
+        p = _grow(union, p, band_t)
+    return p
+
+
+def _area(p):
+    return 0.0 if is_empty(p) else abs(clean(p).area)
+
+
+FAILS = {"retried": 0, "kept": 0}  # skia ops that lost ink: fixed by a nudged retry / input kept
+
+
+def _sound(q, a0, tol=0.01):
+    """Op output is trustworthy: rendered area kept (>= 99% of input), and net signed area
+    agrees with rendered area (a counter wound like its outer renders filled, area goes UP)."""
+    a = _area(q)
+    return a >= (1 - tol) * a0 and abs(abs(q.area) - a) <= tol * max(a, 1.0)
+
+
+def _grow(fn, p, *a):
+    """Run an op that can only ADD ink to p. If the result is unsound (skia sometimes drops
+    contours or mis-winds a counter), retry once on a simplified copy nudged by ~0.01; else keep p."""
+    a0 = _area(p)
+    for dx, dy in ((0.0, 0.0), (0.013, 0.007)):
+        try:
+            src = translate(clean(p), dx, dy) if dx else p
+            q = fn(src, *a)
+            q = translate(q, -dx, -dy) if dx else q
+        except pathops.PathOpsError:
+            continue
+        if _sound(q, a0):
+            FAILS["retried"] += bool(dx)
+            return q
+    FAILS["kept"] += 1
     return p
 
 
@@ -213,9 +245,20 @@ def _topo(p, tiny):
 
 
 def _morph(p, r, grow_first):
+    """Close (grow_first) or open by r. Ink-adding steps are area-guarded; a close
+    that comes out smaller than its input is treated as a skia failure (None)."""
     for rr in (r, r * 0.93):  # skia ops occasionally fail on near-degenerate input; nudge r once
         try:
-            return thin(embolden(p, rr), rr) if grow_first else embolden(thin(p, rr), rr)
+            if grow_first:
+                e = _grow(embolden, p, rr)
+                q = thin(e, rr) if e is not p else None
+                if q is not None and _sound(q, _area(p)):
+                    return q
+            else:
+                t = thin(p, rr)
+                q = _grow(embolden, t, rr) if not is_empty(t) else None
+                if q is not None and q is not t:
+                    return q
         except pathops.PathOpsError:
             pass
     return None
@@ -224,17 +267,19 @@ def _morph(p, r, grow_first):
 def round_safe(p, r):
     """Open (rounds convex corners), then close (rounds concave ones), each by up to r.
     Each step halves its radius while it would change topology (erase a thin part,
-    fill a narrow gap) or move more than 12% of the area; below 4 units it is skipped."""
+    fill a narrow gap), lose >5% or add >12% of the area; below 4 units it is skipped."""
     if r <= 0 or is_empty(p):
         return p
     base = clean(p)
     tiny = 0.25 * r * r
-    n0, a0 = _topo(base, tiny), abs(base.area)
+    n0, a0 = _topo(base, tiny), _area(base)
     for grow_first in (False, True):
         rr = r
         while rr >= 4:
             q = _morph(base, rr, grow_first)
-            if q is not None and _topo(q, tiny) == n0 and abs(abs(q.area) - a0) <= 0.12 * a0:
+            a1 = _area(q) if q is not None else 0.0
+            if (q is not None and _topo(q, tiny) == n0 and 0.95 * a0 <= a1 <= 1.12 * a0
+                    and abs(abs(q.area) - a1) <= 0.01 * a1):
                 base = q
                 break
             rr /= 2
@@ -308,7 +353,7 @@ def fira_glyphs(weight, s, target_stem):
     cls = _classify(src)
     min_run = 0.5 * l_stem(src)
 
-    out = GlyphSet()
+    out, pre_area = GlyphSet(), {}
     for n, g in src.items():
         c = cls[n]
         if c == "exempt":
@@ -328,17 +373,22 @@ def fira_glyphs(weight, s, target_stem):
             p = offset(p, delta)
         f = maps[c]
         p = remap(p, lambda x, y: (x, f(y)))
-        if c != "vtile":
-            p = bottom_weight(p, s, xh, k_w)
-        p = round_safe(p, r)
+        box = None
         if edges:
             box = [-5000, -5000, 5000, 5000]
             for side, v in edges:
                 box["lbrt".index(side)] = f(v) if side in "bt" else v
-            p = intersect(p, rect(*box))
+            box = rect(*box)
+        pre_area[n] = _area(intersect(p, box) if box else p)
+        if c != "vtile":
+            p = bottom_weight(p, s, xh, k_w)
+        p = round_safe(p, r)
+        if box:
+            p = intersect(p, box)
         out[n] = g.with_(path=p)
     out.order = list(src.order)
     out.fira_wght, out.fira_delta = wght, delta  # provenance for proofs/tests
+    out.pre_area = pre_area                       # |area| before bottom weight + rounding
     return out
 
 
