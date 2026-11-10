@@ -3,7 +3,7 @@
 Contract:
   serifize(gs, weight, italic) -> GlyphSet   (new set; input untouched)
 
-Letters only (Lu/Ll/Lt in Latin, Greek, Cyrillic, plus their unencoded alternates).
+Letters only (Lu/Ll/Lt in Latin, Greek caps, Cyrillic, plus their unencoded alternates).
 Digits, punctuation, symbols and ligature art stay sans. Italics are unslanted, slabbed,
 and reslanted. Each letter's sidebearings grow by max(0.35 stem, what the slabs need);
 calt glyphs that stand for a widened letter (spacers, .liga, .salt) follow its advance.
@@ -17,13 +17,29 @@ SCRIPTS = ("LATIN", "GREEK", "CYRILLIC")
 SKIP_SFX = {"spacer", "sups", "subs", "sinf", "numr", "dnom", "ordn", "multiply"}  # x.multiply is a math sign
 
 
+# Cyrillic lowercase is small-cap-like (symmetric slabs), except the Latin look-alikes, which
+# take Latin's left-only top flags (р like p, і ї ј like i j).
+CYR_LATINATE = set("ріїј")
+
+
 def _letter_char(u):
+    """Slab-taking letter? Greek lowercase is cursive-derived: slab Greeks keep it serifless."""
     c = chr(u)
-    return unicodedata.category(c) in ("Lu", "Ll", "Lt") and unicodedata.name(c, "").startswith(SCRIPTS)
+    name = unicodedata.name(c, "")
+    return (unicodedata.category(c) in ("Lu", "Ll", "Lt") and name.startswith(SCRIPTS)
+            and not name.startswith("GREEK SMALL"))
+
+
+def _flagged(u):
+    """Lowercase whose vertical tops get a left-only flag instead of a symmetric slab."""
+    c = chr(u)
+    name = unicodedata.name(c, "")
+    return unicodedata.category(c) == "Ll" and "SMALL CAPITAL" not in name and (
+        name.startswith("LATIN") or c in CYR_LATINATE)
 
 
 def letters(gs):
-    """{name: lowercase-latin?} for glyphs that get slabs."""
+    """{name: left-only top flags?} for glyphs that get slabs."""
     out = {}
     for n, g in gs.items():
         if g.mark or is_empty(g.path):
@@ -37,7 +53,7 @@ def letters(gs):
                 continue
             u = base.unicodes[0]
         if _letter_char(u):
-            out[n] = unicodedata.category(chr(u)) == "Ll" and unicodedata.name(chr(u)).startswith("LATIN")
+            out[n] = _flagged(u)
     return out
 
 
@@ -66,7 +82,7 @@ class Slabber:
         tops = sorted([top("x", C.XH + (C.DYS_XH - C.XH) * C.SANS_DYNAMICS), top("H", C.CAP), top("l", 700)])
         self.levels = [(bot("H", 0), False), (bot("p", -200), False)] + [(t, True) for t in tops]
 
-    def ends(self, p, lc_latin):
+    def ends(self, p, flagged):
         """Slabs (x0, y0, x1, y1, diagonal?) for every true stem end in p (upright space)."""
         S, out = self.S, []
         _, ymin, _, ymax = bounds(p)
@@ -83,7 +99,7 @@ class Slabber:
                 if w <= 1.7 * S:
                     s = self._stem(p, x0, x1, yp, past, sgn)
                     if s:
-                        left_only = is_top and lc_latin and s == "vertical"
+                        left_only = is_top and flagged and s == "vertical"
                         out.append(self._slab(p, x0, x1, yp, past, sgn, right=not left_only) + (s == "diagonal",))
                     continue
                 # Bar (B D E F L P R T Π Г...): a vertical stem flush with the bar's outer edge.
@@ -132,9 +148,9 @@ class Slabber:
         y0, y1 = (end - self.h, end) if sgn < 0 else (end, end + self.h)
         return (x0 - self.ext * left, y0, x1 + self.ext * right, y1)
 
-    def apply(self, p, lc_latin):
+    def apply(self, p, flagged):
         """-> (slabbed path, diagonal slabs only, slab count)."""
-        slabs = self.ends(p, lc_latin)
+        slabs = self.ends(p, flagged)
         diag = Path()
         for x0, y0, x1, y1, d in slabs:
             r = rect(x0, y0, x1, y1, self.r)

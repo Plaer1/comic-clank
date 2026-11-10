@@ -66,3 +66,11 @@ def test_calt_advances_follow_sources():
     for n, s in features.calt_sources().items():
         if n in sans and s in sans:
             assert srf[n].adv - srf[s].adv == pytest.approx(sans[n].adv - sans[s].adv, abs=0.01), n
+
+
+def test_greek_lowercase_stays_sans():
+    sans, srf = pair("Regular", False)
+    names = names_for_text(sans, "αβγδεζηθικλμνξοπρστυφχψωάέήίόύώ")
+    assert names and all(srf[n].adv == sans[n].adv and bounds(srf[n].path) == bounds(sans[n].path) for n in names)
+    assert all(slabs(sans, "Regular", False, "ΓΠΗΜΝ").values())  # Greek capitals keep slabs
+    assert all(slabs(sans, "Regular", False, "пнишр").values())  # Cyrillic lowercase keeps slabs
