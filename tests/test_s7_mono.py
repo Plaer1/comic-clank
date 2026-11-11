@@ -54,7 +54,7 @@ def test_neighbours_do_not_touch(style):
     ink = ink_of(base, style[2])
     for a, b in ("ll", "il", "HH", "mm", "MM", "WW", "Il"):
         gap = C.MONO_ADV - ink(g(gs, a).path)[2] + ink(g(gs, b).path)[0]
-        assert gap >= 20, (a + b, gap)
+        assert gap >= 10, (a + b, gap)  # Bold M W w use the cell to 585
 
 
 def test_regular_condensed_stems_match_sans():

@@ -35,12 +35,13 @@ from .geom import (Path, _stroked, bounds, clean, difference, embolden, intersec
 ADV = C.MONO_ADV
 ROOM = 530        # widest ink before condensing (mockup value: 35 units each side)
 ROOM_MAX = 575    # very wide glyphs (M W m) may use the cell up to this ink width
+ROOM_TIGHT = 585  # ... and glyphs whose strokes can't all stay full weight (Bold M W w) up to this
 ROOM_GROW = 0.3   # share of the excess over ROOM a wide glyph keeps
 MARGIN = 12       # clear space kept between fitted ink and the cell edge
-COUNTER = 0.55    # mean mid-height counter >= this x the inner stroke weight
+COUNTER = 0.4     # mean mid-height counter >= this x the inner stroke weight
 INNER_DROP = 0.42  # most weight the inner strokes may lose (share of the stem)
-OUTER_DROP = (0.0, 0.25)  # most weight an outer stroke may lose: upright stem, diagonal
-FOOT_GAP = 0.1    # feet of neighbouring strokes stay this x the stem apart
+OUTER_DROP = (0.0, 0.12)  # most weight an outer stroke may lose: upright stem, diagonal
+FOOT_GAP = 0.2    # feet of neighbouring strokes stay this x the stem apart
 BLEND = 0.4       # easing band of an outer-stroke stretch, x the stroke width
 STRETCH = 8.0     # vertical stretch for the horizontal-only embolden
 FAR = 5000
@@ -166,7 +167,7 @@ def _stem(p, kind):
     return best
 
 
-def slab(p, kind, tail=True):
+def slab(p, kind, tail=True, flag=True):
     """Add Fira-style mono flag/foot/tail to an i j l r outline (unslanted, upright coords)."""
     run = _stem(p, kind)
     if run is None:
@@ -177,7 +178,7 @@ def slab(p, kind, tail=True):
     if stem is None:
         return p
     ybot, ytop = stem[1], stem[3]
-    out = union(p, _stroke([(cx, ytop - sw / 2), (cx - FLAG[kind], ytop - sw / 2)], sw))
+    out = p if not flag else union(p, _stroke([(cx, ytop - sw / 2), (cx - FLAG[kind], ytop - sw / 2)], sw))
     if kind in FOOT:
         a, b = FOOT[kind]
         out = union(out, _stroke([(cx - a, ybot + sw / 2), (cx + b, ybot + sw / 2)], sw))
@@ -227,7 +228,9 @@ class _Fitter:
         if shape is not None:
             u = shape(u)
         if kind:
-            u = slab(u, kind, tail=not self.dys)  # S9 already gives dyslexic l a foot curl
+            # S9 already gives dyslexic l a foot curl. "l'" = l with a caron beside the stem top
+            # (lcaron): a flag on the other side would read as a T-bar, so it gets the tail only
+            u = slab(u, kind[0], tail=not self.dys, flag=kind != "l'")
         return translate(_shear(u, self.tan), dx)
 
     def condense(self, u, room):
@@ -296,6 +299,7 @@ class _Fitter:
             if k * (g + s) - inner >= COUNTER * inner:
                 break
             lam = min(1.0, lam + 0.05)
+        tight = False
         while True:
             shape = make(lam, room)
             c = shape(u)
@@ -311,7 +315,13 @@ class _Fitter:
             if lam >= 1 or not gaps or (len(cruns) == len(runs) and sum(cgaps) / len(cgaps) >= COUNTER * inner
                                         and all(c >= 0.5 * v * room / ink for c, v in zip(cgaps, gaps))
                                         and feet(c, by0, by1 - by0) >= nfeet):
-                return shape
+                if lam and not tight and room < min(ROOM_TIGHT, ink):
+                    tight, room, lam = True, min(ROOM_TIGHT, ink), 0.0  # strokes had to give: take the last of the cell, start over
+                    continue
+                if bx1 - bx0 <= room + 2:
+                    return shape
+                over = room / (bx1 - bx0)  # the outer stretch overshot its plan (Dyslexic Bold N w): plain squeeze back
+                return lambda v, shape=shape: remap(shape(v), lambda x, y: (x0 + (x - x0) * over, y))
             lam = min(1.0, lam + 0.1)
 
     def own_params(self, g, kind):
@@ -324,8 +334,15 @@ class _Fitter:
             prm = (None, kind, 0)
         else:
             prm = (self.condense(u, min(ROOM_MAX, ROOM + ROOM_GROW * (ink - ROOM))), kind, 0)
-        bx0, _, bx1, _ = self.ink(self.transform(g.path, prm))
-        return prm[:2] + (ADV / 2 - (bx0 + bx1) / 2,)
+        return prm[:2] + (ADV / 2 - self.middle(self.transform(g.path, prm), kind),)
+
+    def middle(self, p, kind):
+        """x the cell centres on: the mid-height body, so a left-leaning top flare or a
+        one-sided foot doesn't push the letter off-centre. Mono forms centre on their ink."""
+        u = remap(p, lambda x, y: (x - (y - ITALIC_MID) * self.tan, y)) if self.tan else p
+        x0, y0, x1, y1 = bounds(u)
+        xs = [] if kind else [v for f in (0.3, 0.5, 0.7) for r in _runs(u, y0 + f * (y1 - y0)) for v in r]
+        return (min(xs) + max(xs)) / 2 if xs else (x0 + x1) / 2
 
     def param_for(self, name):
         if name not in self.params:
@@ -336,7 +353,10 @@ class _Fitter:
                 self.params[name] = self.own_params(g, None)
             else:
                 b = self.base(g)
-                self.params[name] = self.param_for(b) if b else self.own_params(g, self.kind(name))
+                prm = self.param_for(b) if b else self.own_params(g, self.kind(name))
+                if prm[1] == "l" and any(c.startswith("caron.alt") for c, _, _ in g.components):
+                    prm = (prm[0], "l'", prm[2])
+                self.params[name] = prm
         return self.params[name]
 
     def fit(self, name):
@@ -362,10 +382,14 @@ class _Fitter:
                 p = self.transform(g.path, self.own_params(g, None))  # plain condense: mono forms would widen it again
                 x0, _, x1, _ = self.ink(p)
                 if x1 - x0 > SPILL[1] - SPILL[0]:  # odd shape the stroke logic overshot on (onehalf): plain squeeze
-                    p = scale(p, ROOM_MAX / (x1 - x0), 1)
+                    p = _shear(scale(_shear(p, -self.tan), ROOM_MAX / (x1 - x0), 1), self.tan)
                     x0, _, x1, _ = self.ink(p)
+            if ADV < x1 - x0:  # a little wider than the cell (Aogonek, Greek caps with breathings):
+                # squeeze by at most 6%, too little to deform (unslanted, so an italic keeps its angle)
+                p = _shear(scale(_shear(p, -self.tan), (ADV - 1) / (x1 - x0), 1), self.tan)
+                x0, _, x1, _ = self.ink(p)
             # shift in, keeping the base's shape: clear of the neighbours when the ink allows
-            lo, hi = next(((a, b) for a, b in ((MARGIN, ADV - MARGIN), (0, ADV), SPILL) if x1 - x0 <= b - a), SPILL)
+            lo, hi = next(((a, b) for a, b in ((MARGIN, ADV - MARGIN), (MARGIN / 2, ADV - MARGIN / 2), (0, ADV), SPILL) if x1 - x0 <= b - a), SPILL)
             if x0 < lo or x1 > hi:
                 p = translate(p, lo - x0 if x0 < lo else hi - x1)
             r = g.with_(path=p, adv=ADV)
