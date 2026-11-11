@@ -45,6 +45,7 @@ from .sans import ink
 
 CELL = C.MONO_ADV
 N = 24  # scanlines per side profile
+CLEAR = 0.175  # x stem: least sidebearing left to in-band ink that overhangs the body
 FIT_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 SYM_CHARS = "+=<>*#&?!$()[]{}/\\|~"
 
@@ -132,7 +133,13 @@ class Spacing:
         self.xh = gs["x"].bounds[3]
         self.cap = gs["H"].bounds[3]
         self.oy = C.XH / 2  # slant origin = S5 italic.OY: unslanted Fira cells sit back on the 600 grid
-        self.stem = max(b - a for a, b in runs(self.up(gs["l"].path), [0.6 * self.xh])[0])
+        lp = self.up(gs["l"].path)
+        self.stem = max(b - a for a, b in runs(lp, [0.65 * self.xh])[0])
+        # How far the base look's cone foot / flared top stick out past the mid-height stem edge
+        # (left side of `l`; the Dyslexic l has a foot on its right).
+        lb = bounds(lp)
+        self.over = 2 + runs(lp, [0.65 * self.xh])[0][0][0] - min(
+            r[0][0] for r in runs(lp, [lb[1] + (lb[3] - lb[1]) * (i + 0.5) / 40 for i in range(40)]) if r)
         cm = gs.by_unicode()
         sides = {"Lu": [], "Ll": [], "S": []}
         for ch in FIT_CHARS + SYM_CHARS:
@@ -146,9 +153,7 @@ class Spacing:
             if lx is None:
                 continue
             sides[k] += [(L, lx, 1, lx), (R, rx, -1, g.adv - rx)]
-        # Letters: one fit per side. The new base's Latin is not symmetric (n 86/33: the cone
-        # and the left-leaning flare sit differently on each side), and Cyrillic mixes Fira
-        # letters with Latin copies all the time, so each side must follow the Latin's.
+        # Letters: one fit per side (near-symmetric on the Sans Latin; the Dyslexic feet are not).
         self.params = {(k, sgn): self._fit([r for r in v if r[2] == sgn]) for k, v in sides.items() if k != "S" for sgn in (1, -1)}
         _, K, c = self._fit(sides["Lu"])  # symbols: pooled Lu shape response, own base
         res = sorted(sb - K * _feat(xs, e, s, c) for xs, e, s, sb in sides["S"])
@@ -184,7 +189,8 @@ class Spacing:
 
     def measure(self, p, case):
         """(L, R, lx, rx) profiles + extremes in the case band; symbols' band = ink range.
-        Glyphs that barely touch their band (superiors, numerators) use their ink range."""
+        Glyphs that barely touch their band (superiors, numerators) use their ink range.
+        Letters are measured on their body (see body)."""
         if is_empty(p):
             return None, None, None, None
         y0, y1 = self.band(p, case)
@@ -195,10 +201,26 @@ class Spacing:
         if sum(x is not None for x in L) < 0.6 * N and case != "S":
             b = bounds(p)
             L, R = profile(p, b[1], b[3])
+        elif case != "S":
+            L, R = self.body(p, L, R, case)
         xs = [x for x in L if x is not None]
         if not xs:
             return L, R, None, None
         return L, R, min(xs), max(x for x in R if x is not None)
+
+    def body(self, p, L, R, case):
+        """Profiles as the Latin core spaces them: sidebearings belong to the mid-height body, and
+        cone feet and flared tops overhang into them. Ink sticking out past the mid-zone extreme
+        (between the cone's top and the flare's start) by up to `over` does not count; a real
+        feature (г's arm, L's foot) counts with `over` taken off."""
+        top = self.xh if case == "Ll" else self.cap
+        y0, y1 = C.BASE["cone_top"] * self.xh, max(top - 0.30 * self.xh, C.BASE["cone_top"] * self.xh + 30)
+        mid = [r for r in runs(p, [y0 + (y1 - y0) * (i + 0.5) / 4 for i in range(4)]) if r]
+        if not mid:
+            return L, R
+        lm, rm = min(r[0][0] for r in mid), max(r[-1][1] for r in mid)
+        return ([x if x is None or x >= lm else lm - max(0.0, lm - x - self.over) for x in L],
+                [x if x is None or x <= rm else rm + max(0.0, x - rm - self.over) for x in R])
 
     def sbs(self, p, case):
         """(lsb, rsb, lx, rx) for an upright (unslanted) path."""
@@ -207,7 +229,13 @@ class Spacing:
             return None
         k = "S" if case == "S" or sum(x is not None for x in L) < 0.6 * N else case
         (B, K, c), (B2, K2, c2) = self.params[(k, 1)], self.params[(k, -1)]
-        return B + K * _feat(L, lx, 1, c), B2 + K2 * _feat(R, rx, -1, c2), lx, rx
+        lsb, rsb = B + K * _feat(L, lx, 1, c), B2 + K2 * _feat(R, rx, -1, c2)
+        if k != "S":  # overhangs (feet, flares, arms) keep CLEAR inside the advance: any two such
+            rl, rr = profile(p, *self.band(p, case))  # glyphs then stay 2*CLEAR apart at every height
+            floor = CLEAR * self.stem
+            lsb = max(lsb, floor + lx - min((x for x in rl if x is not None), default=lx))
+            rsb = max(rsb, floor + max((x for x in rr if x is not None), default=rx) - rx)
+        return lsb, rsb, lx, rx
 
 
 # ---------- stem-preserving horizontal scaling ----------
@@ -395,22 +423,27 @@ def _map_cells(p, old, new, stem, plain=None):
         x0, _, x1, _ = bounds(q)
         cx = (x0 + x1) / 2
         j = min(range(len(old) - 1), key=lambda j: abs((old[j] + old[j + 1]) / 2 - cx))
-        in_cell = x0 >= old[j] - 40 and x1 <= old[j + 1] + 40 and x1 - x0 <= new[j + 1] - new[j] + 20
+        in_old = x0 >= old[j] - 40 and x1 <= old[j + 1] + 40
+        pw = plain[j][1] - plain[j][0]
+        dot = in_old and 1.15 * pw < x1 - x0 < 3 * stem  # Fira's ligature dots are bigger than our period
+        in_cell = in_old and (dot or x1 - x0 <= new[j + 1] - new[j] + 20)
         if x1 - x0 <= CELL / 2 and any(abs(cx - b) < 0.15 * CELL for b in old[1:-1]):
             moved.append(translate(q, f(cx) - cx))  # Fira centred it on a cell joint (`!` hugging `<`)
         elif x1 - x0 <= 1.6 * stem or in_cell:
             oc = (old[j] + old[j + 1]) / 2
             slope = (new[j + 1] - new[j]) / (old[j + 1] - old[j])
-            pw = plain[j][1] - plain[j][0]
-            if x1 - x0 > 1.15 * pw and x1 - x0 < 3 * stem:  # Fira's ligature dots are bigger than our period
+            if dot:
                 k, y0 = pw / (x1 - x0), bounds(q)[1]
                 oy = y0 if y0 < 20 else (y0 + bounds(q)[3]) / 2  # sits on the baseline: stays there
                 q = remap(q, lambda x, y: (cx + (x - cx) * k, oy + (y - oy) * k))
+                slope = 0.0  # ...and sit exactly where the plain periods do (pulled together they touch in Bold)
             moved.append(translate(q, mids[j] + (cx - oc) * slope * PULL - cx))
         else:
             a = (f(x1) - f(x0)) / (x1 - x0)
             placed.append(hcompensate(remap(q, lambda x, y: (f(x), y)), a, stem))
-    for q in moved:  # whole pieces keep their width while cells shrink: nudge off any collision
+    # Whole pieces keep their width while cells shrink: nudge off any collision. Right to left, so
+    # a dot pushed away from the remapped `=` of `..=` in turn pushes its left neighbour.
+    for q in reversed(moved):
         for _ in range(20):
             hit = [o for o in placed if not is_empty(intersect(embolden(q, 0.25 * stem), o))]
             if not hit:
@@ -770,28 +803,36 @@ def run_bbox(bounds_of, run):
     return min(a for a, _ in xs), max(b for _, b in xs)
 
 
-def _main():
-    """Proofs: big specimens + self-check log in .clanker/artifacts/proofs/b1/ (no font build)."""
+PROOF_STYLES = [("Sans", "Regular", False), ("Sans", "Bold", False), ("Sans", "Regular", True),
+                ("Dyslexic", "Regular", False), ("Dyslexic", "Bold", False)]
+
+
+def _main(only=None):
+    """Proofs: big specimens + a self-check log per style in .clanker/artifacts/proofs/b1/
+    (glyph level, no font build). `only` = index into PROOF_STYLES, to run one style per job."""
     from . import family, proof
     out = proof.PROOFS / "b1"
-    log = []
-    for fam, w in (("Sans", "Regular"), ("Sans", "Bold"), ("Dyslexic", "Regular")):
+    for fam, w, it in PROOF_STYLES if only is None else [PROOF_STYLES[int(only)]]:
+        tag = f"{fam}-{C.style_name(w, it).replace(' ', '')}"
         GUARD_FAILS.clear()
         GUARD_RETRIES.clear()
-        base = family._base(w, False, fam == "Dyslexic")
-        gs = family.build(fam, w, False)
-        log.append(f"== {fam} {w}: guard fails {dict(GUARD_FAILS)} retries {dict(GUARD_RETRIES)}")
-        log.append("WIDE letters (glyph char adv before->after, body width/target):")
-        log += [f"  {n} {c} {a}->{b} {r:.2f}" for n, c, a, b, r in squeeze_report(base, gs) if r]
+        base = family._base(w, it, fam == "Dyslexic")
+        gs = family.build(fam, w, it)
+        sp = Spacing(base, math.tan(math.radians(-C.ITALIC_ANGLE)) if it else 0.0)
+        log = [f"== {tag}: guard fails {dict(GUARD_FAILS)} retries {dict(GUARD_RETRIES)}",
+               f"fit (case, side): (B, K, c) {({k: tuple(round(v, 2) for v in p) for k, p in sp.params.items()})}; overhang {sp.over:.0f}"]
+        if not it:
+            log.append("WIDE letters (glyph char adv before->after, body width/target):")
+            log += [f"  {n} {c} {a}->{b} {r:.2f}" for n, c, a, b, r in squeeze_report(base, gs) if r]
         hbf, order = hb_font(gs)
         log.append("ligature run bbox vs plain (x0 shift, width ratio):")
         for t in CODE:
             lig, plain = shaped(hbf, order, t), shaped(hbf, order, t, ligs=False)
             (a0, a1), (b0, b1) = run_bbox(lambda n: gs[n].bounds, lig), run_bbox(lambda n: gs[n].bounds, plain)
             log.append(f"  {t!r}: dx0 {a0 - b0:+.0f} ratio {(a1 - a0) / (b1 - b0):.3f}")
-        print(specimen(gs, out / f"specimen-{fam}-{w}"), flush=True)
-    (out / "selfcheck.txt").write_text("\n".join(log) + "\n")
-    print("\n".join(log))
+        print(specimen(gs, out / f"specimen-{tag}"), flush=True)
+        (out / f"selfcheck-{tag}.txt").write_text("\n".join(log) + "\n")
+        print("\n".join(log))
 
 
 SPECIMEN = [
@@ -847,4 +888,5 @@ def specimen(gs, path, lines=SPECIMEN, px=130):
 
 
 if __name__ == "__main__":
-    _main()
+    import sys
+    _main(*sys.argv[1:2])

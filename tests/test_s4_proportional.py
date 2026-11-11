@@ -171,8 +171,23 @@ def min_gap(gs, a, b):
 def test_flared_tops_do_not_collide(it):
     gs = sans(it)
     stem = C.stem("Regular")
-    for a, b in ["ll", "il", "Hl", "rn", "lH", "пб", "шл", "ηλ", "Нб", "dб", "lδ", "Шб"]:
-        assert min_gap(gs, a, b) > 0.5 * stem, (a, b, min_gap(gs, a, b))
+    # Latin-Latin, Latin-Fira (р о у are Latin copies), Fira-Fira: feet and flares keep 0.35 stem
+    for a, b in ["ll", "il", "Hl", "rn", "lH", "nn", "ир", "ри", "пп", "пб", "шл", "Нб", "dб", "Шб", "тк",
+                 "ηλ", "λι", "ος", "lδ", "ΓΔ"]:
+        assert min_gap(gs, a, b) >= 0.35 * stem, (a, b, min_gap(gs, a, b))
+
+
+def test_fira_stems_sit_like_latin_stems():
+    """Mid-height sidebearings: и/п match n, Н-like П matches H (Cyrillic mixes both all the time)."""
+    gs = sans()
+
+    def mid(ch, y):
+        g = g_of(gs, ch)
+        r = P.runs(g.path, [y])[0]
+        return r[0][0], g.adv - r[-1][1]
+    for f, lat, y in [("п", "n", 350), ("и", "n", 350), ("П", "H", 420), ("И", "H", 420)]:
+        (fl, fr), (ll, lr) = mid(f, y), mid(lat, y)
+        assert abs(fl - ll) < 12 and abs(fr - lr) < 12, (f, fl, fr, ll, lr)
 
 
 def test_h_relatives_match_latin_h():
@@ -204,7 +219,9 @@ def test_bold_does_not_raise():
     """Round-3 bug: Sans Bold raised PathOpsError in map_cells -> _hshift_union."""
     P.GUARD_FAILS.clear()
     out = P.proportionalize(family._base("Bold", False, False), "Sans")
-    assert len(out) > 2000 and sum(P.GUARD_FAILS.values()) <= 4, dict(P.GUARD_FAILS)
+    assert len(out) > 2000 and not P.GUARD_FAILS, dict(P.GUARD_FAILS)
+    dots = sorted(q.bounds for q in P.pieces(out["period_period_equal.liga"].path) if q.bounds[3] < 200 and q.bounds[1] < 20)
+    assert len(dots) == 2 and dots[1][0] - dots[0][2] >= 0.24 * C.stem("Bold"), dots   # `..=` dots stay apart
 
 
 def test_guard_falls_back(monkeypatch):
