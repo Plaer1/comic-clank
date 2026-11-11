@@ -156,3 +156,44 @@ def test_recompose_uses_neue_bases():
     assert gs["Amacron"].bounds[3] > gs["A"].bounds[3] + 60  # macron sits above the cap
     for n in ("Eta", "uni041D", "Etatonos"):                 # Greek Η, Cyrillic Н follow the narrow H
         assert gs[n].origin == "built" and span(gs[n].path, 200) < 0.80 * C.CAP, n
+
+
+def _edges(p, y, h=4):
+    bs = [c.bounds for c in intersect(p, rect(-5000, y - h, 5000, y + h)).contours]
+    return (min(b[0] for b in bs), max(b[2] for b in bs)) if bs else None
+
+
+@pytest.mark.parametrize("w", list(C.WEIGHTS))
+@pytest.mark.parametrize("it", [False, True])
+def test_body_keeps_neue_sidebearings(w, it):
+    """Mid-height (above the cone, below the flare) LSB/RSB = Neue's + track; the dynamics
+    overhang into the sidebearings and never shift the glyph."""
+    gs, ne = core(w, it), glyphs.neue(w, it)
+    k, t = C.BASE["xh"] / C.XH, C.BASE["track"]
+    tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if it else 0.0
+    for ch in "nhmdliHEo":
+        y = 345  # cone ends at 318; x-height flares start near 378, cap flares near 516
+        up = lambda q: remap(q, lambda x, yy: (x - yy * tan, yy))  # compare upright: the lift keeps the slant
+        (a0, a1), (b0, b1) = _edges(up(gs[ch].path), y), _edges(up(ne[ch].path), y / k if ch.islower() else y)
+        assert a0 == pytest.approx(b0 + t, abs=1.5), ch
+        assert gs[ch].adv - a1 == pytest.approx(ne[ch].adv - b1 + t, abs=1.5 if ch != "H" else 2.5), ch
+    stem = stem_widths(gs["l"].path, 300)[0]
+    for n, g in gs.items():  # no new overhang past the advance, beyond what Neue itself has (j, f, italics)
+        if not g.adv or not g.unicodes or sans.is_empty(g.path):
+            continue
+        lsb, rsb = g.bounds[0], g.adv - g.bounds[2]
+        nl, nr = ne[n].bounds[0], ne[n].adv - ne[n].bounds[2]
+        assert lsb >= min(-0.25 * stem, nl - 0.25 * stem) - 0.5 or lsb >= nl + t - 60, n
+        assert rsb >= min(-0.25 * stem, nr - 0.25 * stem) - 0.5, n
+
+
+@pytest.mark.parametrize("w", list(C.WEIGHTS))
+@pytest.mark.parametrize("it", [False, True])
+def test_neighbours_dont_collide(w, it):
+    """Cone feet and flared tops of neighbours keep >= 0.35 stem apart at every height."""
+    gs = core(w, it)
+    stem = stem_widths(gs["l"].path, 300)[0]
+    for a, b in ("ll", "il", "Hl", "rn", "nn", "mm", "HH", "EE"):
+        gaps = [gs[a].adv - ea[1] + eb[0] for y in range(-200, 800, 8)
+                if (ea := _edges(gs[a].path, y)) and (eb := _edges(gs[b].path, y))]
+        assert min(gaps) >= 0.35 * stem, (a + b, min(gaps))

@@ -22,8 +22,9 @@ Per glyph, in order (italics: everything but the embolden runs unslanted):
   5. bottoms, then tops: sideways growth only (dynamics.cone / side_growth / top_flare).
   Every ink-adding step is guarded (area, winding, cover); if pathops fails twice the
   same profile is drawn by sideways(), which moves edges directly and needs no unions.
-  Glyphs shift right by embolden + tracking; ink that grows further left than that
-  (a flared stem top) pushes the glyph right to keep its room, as in the owner's sheet.
+  Spacing: glyphs shift right by embolden + tracking and the advance grows by twice that,
+  so the body keeps Neue's sidebearings + track on both sides. Cone feet and flared tops
+  overhang into the sidebearings; they never shift the glyph.
 """
 import math
 import unicodedata
@@ -433,7 +434,7 @@ def _glyph(g, s, base, track, r, xh, tan, stem):
     kind = lift_kind(g, up)
     if kind and xh != C.XH:
         up = taller_x(up, xh)
-    x0, y0, _, y1 = bounds(up)
+    _, y0, _, y1 = bounds(up)
     p = slant(up)
     p = unslant(grow_guarded(lambda q: keep_counters(embolden(q, base), q, base), p, "embolden"))
     if s > 0:
@@ -444,8 +445,9 @@ def _glyph(g, s, base, track, r, xh, tan, stem):
         p = grow_guarded(lambda q: top_flare(q, ts, xh, r, stem), p, "top", lambda q: smooth_top(q, ts, xh, r, stem))
     if g.mark:
         return g.with_(path=slant(p), adv=0)
-    room = max(0.0, (x0 - base) - bounds(p)[0])  # ink that grew past the embolden keeps its room on the left
-    return g.with_(path=translate(slant(p), base + track + room), adv=g.adv - cut + 2 * (base + track) if g.adv else 0)
+    # Spacing is set on the emboldened body: Neue's sidebearings + track on both sides.
+    # Cone feet and flared tops overhang evenly into the sidebearings; they never shift the glyph.
+    return g.with_(path=translate(slant(p), base + track), adv=g.adv - cut + 2 * (base + track) if g.adv else 0)
 
 
 def latin_core(weight, italic, s, emb):
