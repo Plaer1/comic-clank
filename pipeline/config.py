@@ -76,8 +76,8 @@ SLAB = dict(xh=530, width=1.02, tighten=12, stem={"Light": 125, "Regular": 150, 
 
 # Dyslexic (owner, 2026-11-10): keep the heavy bottoms and give the top half the same
 # level of dynamics. top_flare at 1.7 grows ~54 units per stroke top, like the bands' 56.
-DYS_BAND = 1.0  # bottom-band strength at s=1
-DYS_TOP = 1.7   # top-flare strength at s=1
+DYS_BAND = 0.8  # bottom-band strength at s=1 (1.0 read as bone-shaped strokes at Bold)
+DYS_TOP = 1.3   # top-flare strength at s=1 (same top-to-bottom balance as 1.7 at band 1.0)
 
 
 # THE BASE LOOK (owner, 2026-11-10: "the PERFECT base font"): the homework sheet's
