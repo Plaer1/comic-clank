@@ -20,12 +20,12 @@ unslanted space for italics; sizes are multiples of C.stem(w, True):
      is opened (rounded) by ROUND. The core's top flare already lifts the thin tops of
      o, c, a above OD's thin/thick; only e still needs help, so its eye shrinks in place
      by THICKEN (the crossbar is its thinnest part). Guards keep counters open.
-  A toe or serif may widen a letter to MAX_W units (Mono's budget), or by SPARE_* stems
+  A toe or serif may widen a letter to MAX_W units (Mono's budget), or by SPARE[letter] stems
   when the core letter is nearly that wide already (Bold).
   Accented letters follow their NFD base letter; composites built by compose are
   redrawn from the new bases (compose.recompose).
 
-Self-check + proofs: uv run python -m pipeline.dyslexic
+Self-check + proofs: uv run python -m pipeline.dyslexic [Light] [Regular] [Bold]
 """
 import math
 import unicodedata
@@ -47,11 +47,14 @@ FOOT_MIN = 0.50                  # slimmest toe when the width budget is tight (
 Q_L, Q_LIFT = 0.85, 0.55         # q's toe is longer: nothing sits right of it, and p stays bare
 FLAG_W, FLAG_L, FLAG_DROP = 0.60, 0.62, 0.30
 DOT_W, DOT_H = 0.80, 1.7         # zero dot: width x stem, height x dot width
-ROUND = 0.30                     # counter opening radius
+ROUND, ROUND_KEEP = 0.55, 0.80   # counter opening radius (big: rounds the obtuse bottom point too); least area kept
+SKIN = 0.75                      # units the redrawn counter stays inside the old one
 THICKEN, KEEP = 0.18, 0.70       # e's eye shrink; least eye area kept
 MAX_W = 560                      # Mono's width budget: a toe/serif may widen a letter up to this
-SPARE_TOE, SPARE_FLAG = 0.80, 0.30  # ...or by this many stems when the core letter is that wide already (Bold):
-                                 # 0.8 is the least toe that keeps Bold p/q and b/d above OD's distinctness
+SPARE = {"d": 0.62, "l": 0.62, "t": 0.62, "q": 0.70, "n": 0.30}
+# ...or by this many stems when the core letter is nearly that wide already (Bold d, q, n).
+# d 0.62 and q 0.70 are the least that keep Bold b/d and p/q above OD's distinctness.
+TUCK = 0.5                       # share of a feature's overhang added to the advance
 BASE_FLOOR = -30                 # lowest stem bottom for d/l/t toes (an attached cedilla hangs lower)
 
 LGC = ((0x41, 0x2AF), (0x370, 0x52F), (0x1C80, 0x1C8F), (0x1D00, 0x1DBF), (0x1E00, 0x1FFF),
@@ -138,6 +141,8 @@ def foot(p, st, q=False, xmax=FAR):
         return p
     if not q:
         ybot = max(ybot, BASE_FLOOR)  # t-cedilla, d-line-below: the mark must not carry the toe down
+        if not is_empty(intersect(p, rect(x0, -FAR, x1 + 2 * st, ybot - 0.25 * st))):
+            return p  # a cedilla/comma/line sits under the stem: it needs the toe's room
     wf = FOOT_W * st
     L, lift = (Q_L if q else FOOT_L) * st, (Q_LIFT if q else FOOT_LIFT) * st
     yb = ybot + wf / 2
@@ -224,25 +229,27 @@ def recounter(p, st, d=0.0):
                 new = inner
             if not is_empty(rest):
                 new = union(new, rest)
-    new = _open(new, ROUND * st, 0.85)
+    new = _open(new, ROUND * st, ROUND_KEEP)
     try:
-        # subtract from the filled shape (h's own edge never meets itself in the op), and
-        # only inside the old counter
-        out = difference(union(p, h), intersect(new, h))
+        # the new counter sits strictly inside the old one (SKIN): edges that coincide
+        # leave zero-width slivers in skia ops. Subtract it from the filled shape.
+        out = difference(union(p, h), intersect(thin(new, SKIN), h))
     except pathops.PathOpsError:
         return p
-    # sanity: ink only added, never more than the old counters
-    return out if area(p) - 1 <= area(out) <= area(p) + area(h) + 1 else p
+    # sanity: ink only added, never more than the old counters, no stray contours
+    ok = area(p) - 1 <= area(out) <= area(p) + area(h) + 1 and len(list(out.contours)) == len(list(p.contours))
+    return out if ok else p
 
 
 def reshape(p, letter, st, tan):
     up = remap(p, lambda x, y: (x - y * tan, y)) if tan else p  # work upright, reslant after
     x0, _, x1, _ = bounds(up)
     if letter in FOOT:   # width budget; Mono condenses what is over its cell
-        up = foot(up, st, letter == "q", x0 + max(MAX_W, x1 - x0 + SPARE_TOE * st))
+        up = foot(up, st, letter == "q", x0 + max(MAX_W, x1 - x0 + SPARE[letter] * st))
     elif letter in FLAG:
-        up = flag(up, st, x1 - max(MAX_W, x1 - x0 + SPARE_FLAG * st))
-    up = recounter(up, st, THICKEN * st if letter in THICK else 0.0)
+        up = flag(up, st, x1 - max(MAX_W, x1 - x0 + SPARE[letter] * st))
+    # Bold shrinks by Regular's amount: its eye is the tightest counter there is
+    up = recounter(up, st, THICKEN * min(st, C.stem("Regular", True)) if letter in THICK else 0.0)
     if letter == "0":
         up = zero_dot(up, st)
     return remap(up, lambda x, y: (x + y * tan, y)) if tan else up
@@ -252,6 +259,7 @@ def dyslexify(gs, weight, italic):
     st = C.stem(weight, True)
     tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
     out = GlyphSet(gs).copy_meta(gs)
+    toes = {}
     for n, g in gs.items():
         if g.origin == "built" or g.mark or is_empty(g.path):
             continue  # built composites are redrawn by recompose below
@@ -260,14 +268,38 @@ def dyslexify(gs, weight, italic):
         if not zero and not is_lgc_letter(gs, g):
             continue
         p = reshape(g.path, letter, st, tan)
-        # keep both sidebearings when a new feature (toe, serif) sticks out
+        # a toe or serif that sticks out gets TUCK of its overhang as extra advance: it
+        # sits low (or high) enough to tuck toward its neighbour, and a full sidebearing
+        # past its tip leaves holes in words ("q uick", "d og")
         ox0, _, ox1, _ = bounds(g.path)
         nx0, _, nx1, _ = bounds(p)
-        dl, dr = max(0.0, ox0 - nx0), max(0.0, nx1 - ox1)
+        dl, dr = TUCK * max(0.0, ox0 - nx0), TUCK * max(0.0, nx1 - ox1)
         if dl:
             p = translate(p, dl)
         out[n] = g.with_(path=p, adv=g.adv + dl + dr if g.adv else 0)
-    return compose.recompose(out)
+        if letter in FOOT and letter != "q":
+            try:
+                toes[n] = difference(p, embolden(translate(g.path, dl), 1))  # roughly the toe alone
+            except pathops.PathOpsError:  # skia gives up on a few outlines: their composites keep the toe
+                pass
+    res = compose.recompose(out)
+    # composites inherit the toe from their base. Where a mark hangs under the stem
+    # (t-comma, l-cedilla, d-line-below) the toe comes off again: the mark needs the room
+    for n, g in res.items():
+        toe = toes.get(g.components[0][0]) if g.origin == "built" and g.components else None
+        if toe is None or is_empty(toe):
+            continue
+        toe = translate(toe, g.components[0][1], g.components[0][2])
+        tx0, ty0, tx1, _ = bounds(toe)
+        if is_empty(intersect(g.path, rect(tx0 - st, -FAR, tx1, ty0 - 0.25 * st))):
+            continue
+        try:
+            cut = difference(g.path, intersect(embolden(toe, 1.5), rect(tx0, -FAR, FAR, FAR)))
+        except pathops.PathOpsError:
+            continue
+        if len(list(cut.contours)) == len(list(g.path.contours)):
+            res[n] = g.with_(path=cut)
+    return res
 
 
 # ---------- self-check + proofs ----------
@@ -382,10 +414,11 @@ svg{{fill:var(--ink);display:block;width:auto}}
     return out
 
 
-def _main():
+def _main(weights=None):
+    """weights: subset to run (each with its italic); the specimen needs Regular and Bold."""
     from . import proof
     spec = []
-    for weight in C.NEUE_STEM:
+    for weight in weights or C.NEUE_STEM:
         for italic in (False, True):
             r, fonts = report(weight, italic)
             tag = weight + (" Italic" if italic else "")
@@ -400,10 +433,12 @@ def _main():
                 rows.append((label, gs, [n for t in PROOF_TEXT for n in proof.names_for_text(gs, t)]))
             path = proof.write_proof(f"s9/{tag.replace(' ', '')}.html", f"S9 Dyslexic {tag}", rows, sample=SAMPLE)
             print("  proof", path, flush=True)
-            if (weight, italic) in (("Regular", False), ("Bold", False), ("Regular", True)):
+            if weight != "Light":
                 spec += [(f"CC Dyslexic {tag}", fonts["dys"]), (f"OD {tag}", fonts["od"])]
-    print("specimen", specimen(spec))
+    if len(spec) == 8:
+        print("specimen", specimen(spec))
 
 
 if __name__ == "__main__":
-    _main()
+    import sys
+    _main(sys.argv[1:])

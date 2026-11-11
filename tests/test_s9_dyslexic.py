@@ -48,7 +48,7 @@ def test_counters_and_apertures_stay_open(style):
     for n in "abdegopq":  # rounding/shrinking keeps every counter and most of its area
         h0, h1 = D.counters(core[n].path), D.counters(dys[n].path)
         assert len(list(h1.contours)) == len(list(h0.contours)), n
-        assert D.area(h1) >= (0.55 if n == "e" else 0.8) * D.area(h0), n
+        assert D.area(h1) >= (0.5 if n == "e" else 0.75) * D.area(h0), n
     for n in "ces":  # an aperture that closed would add a counter
         assert len(list(D.counters(dys[n].path).contours)) == len(list(D.counters(core[n].path).contours)), n
 
@@ -62,7 +62,9 @@ def test_features_present_and_within_width(style):
     for n in ("d", "q", "l", "t", "n"):
         x0, _, x1, _ = bounds(D._up(dys[n].path, it))
         c0, _, c1, _ = bounds(D._up(core[n].path, it))
-        assert x1 - x0 <= max(D.MAX_W, c1 - c0 + D.SPARE_TOE * st) + 1, n
+        assert x1 - x0 <= max(D.MAX_W, c1 - c0 + max(D.SPARE.values()) * st) + 1, n
+    # a comma below the stem keeps its room: no toe on t-comma (a toe would add >= 0.15 st^2)
+    assert D.area(dys["uni021B"].path) < D.area(core["uni021B"].path) + 0.1 * st * st
     assert len(list(dys["zero"].path.contours)) == 3  # outline, counter, dot
     for n in ("b", "p", "u"):  # the plain partners keep the core's width
         assert dys[n].adv == core[n].adv, n
