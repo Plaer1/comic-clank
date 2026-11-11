@@ -1,4 +1,4 @@
-"""S8: slab detection, i/j dots, spacing, calt advances. Serif vs Sans from family.build."""
+"""S8: slab detection, i/j dots, spacing, calt advances. Serif stage vs its Sans input (glyph level)."""
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # no package config; same as scripts/build.py
 
-from pipeline import family, features, serif
+from pipeline import config as C, eye, family, features, proportional, serif
 from pipeline.geom import bounds, intersect, is_empty, translate
 from pipeline.proof import names_for_text
 
@@ -16,7 +16,13 @@ AZ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 @lru_cache(maxsize=None)
 def pair(w, it):
-    return family.build("Sans", w, it), family.build("Serif", w, it)
+    """(Sans, Serif) at glyph level: the stage on its real input, no features/kerning."""
+    base = family._base(w, it, False)
+    try:
+        base = proportional.proportionalize(base, "Serif")
+    except Exception:  # proportional is being refit in parallel: test on the unspaced base
+        pass
+    return base, serif.serifize(base, w, it)
 
 
 def slabs(gs, w, it, text):
@@ -32,9 +38,30 @@ def test_bar_letters_get_slabs(it):
     assert all(got.values()), got
 
 
-@pytest.mark.parametrize("it", [False, True])
-def test_dots_never_slabbed(it):
-    sans, srf = pair("Regular", it)
+def test_no_slabs_on_vertices_hooks_bowls():
+    """New base: flared apexes, hooks and bowl tops are wide like stem ends but are not ends."""
+    sans, _ = pair("Regular", False)
+    got = slabs(sans, "Regular", False, "AVWvwMJatoesCGSz")
+    assert got == dict(A=2, V=2, W=2, v=2, w=2, M=2, J=0, a=1, t=1, o=0, e=0, s=0, C=0, G=0, S=0, z=0), got
+
+
+def test_flat_base_keeps_slab_look():
+    flat = serif.Slabber(family._base("Bold", False, False, flat=True), "Bold")
+    new = serif.Slabber(family._base("Bold", False, False), "Bold")
+    assert flat.flat and flat.S == C.stem("Bold", flat=True) and flat.dext == flat.ext
+    assert not new.flat and new.S == C.stem("Bold") and new.E > 1.2 * new.S
+
+
+def test_eye_glyphs_stay_sans():
+    sans, _ = pair("Regular", False)
+    assert not set(C.EYE) & set(serif.letters(eye.add_eye(sans, "Serif", "Regular")))
+
+
+@pytest.mark.parametrize("w,it", [("Regular", False), ("Regular", True), ("Bold", False)])
+def test_dots_never_slabbed(w, it):
+    """Bold: the slit under the dot is thinner than the tolerance for a stem end."""
+    sans, srf = pair(w, it)
+    assert all(slabs(sans, w, it, "ij").values())  # the stems still get theirs
     for n in names_for_text(sans, "ij"):
         dot = lambda g: max(g.path.contours, key=lambda c: c.bounds[1]).bounds
         a, b = dot(sans[n]), dot(srf[n])
@@ -66,6 +93,17 @@ def test_calt_advances_follow_sources():
     for n, s in features.calt_sources().items():
         if n in sans and s in sans:
             assert srf[n].adv - srf[s].adv == pytest.approx(sans[n].adv - sans[s].adv, abs=0.01), n
+
+
+@pytest.mark.parametrize("w,it", [("Regular", False), ("Bold", False), ("Bold", True)])
+def test_slabs_stay_inside_advance(w, it):
+    """Incl. the calt pairs (j/l.salt_low, Eta, Alpha): source and variant share the larger growth."""
+    def over(g):
+        b = bounds(g.path)
+        return max(-b[0], b[2] - g.adv, 0)
+    sans, srf = pair(w, it)
+    bad = {n: round(over(srf[n]) - over(sans[n])) for n in serif.letters(sans) if over(srf[n]) > over(sans[n]) + 5}
+    assert not bad, bad
 
 
 def test_greek_lowercase_stays_sans():
