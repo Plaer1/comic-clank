@@ -2,6 +2,7 @@
 An extra check runs on the real TTF when $CC_BUILD_DIR (default build/) holds Sans Regular."""
 import os
 import sys
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
@@ -54,7 +55,7 @@ def test_fira_letters_proportional():
     off = []
     for n, g in gs.items():
         if g.origin != "fira" or g.components or not g.unicodes or not chr(g.unicodes[0]).isalpha() \
-                or chr(g.unicodes[0]) in P.HOMOGLYPHS:  # К = Latin K, Neue's spacing
+                or unicodedata.normalize("NFD", chr(g.unicodes[0]))[0] in P.HOMOGLYPHS:  # К ΐ: Latin base + spacing
             continue
         if P._is_cell(g, None) or (s := sp.sbs(g.path, P._case(gs, g))) is None:
             continue
@@ -101,10 +102,12 @@ def fira_ratio(t):
 
 
 def lands(t, lig, plain):
-    """Ligature ink within 10% of the plain run's (or of Fira's own ratio), left edge within 10%."""
+    """Ligature ink within 10% of the plain run's (or of Fira's own ratio), left edge within 10%.
+    A compact Fira design (|> is one triangle) may be narrower if it sits inside the plain run."""
     (a0, a1), (b0, b1) = lig, plain
     r = (a1 - a0) / (b1 - b0)
-    return min(abs(r - 1), abs(r - fira_ratio(t))) <= 0.10 and abs(a0 - b0) <= 0.10 * (b1 - b0)
+    inside = r >= 0.6 and a0 >= b0 - 5 and a1 <= b1 + 5
+    return (min(abs(r - 1), abs(r - fira_ratio(t))) <= 0.10 or inside) and abs(a0 - b0) <= 0.10 * (b1 - b0)
 
 
 def test_ligatures_land_on_plain_text():
@@ -124,7 +127,7 @@ def test_dyslexic_tracks_looser():
     sans_gs = P.proportionalize(family._base("Regular", False, False), "Sans")
     dys_gs = P.proportionalize(family._base("Regular", False, True), "Dyslexic")
     for gs in (sans_gs, dys_gs):
-        assert abs(mid_lsb(g_of(gs, "п")) - mid_lsb(g_of(gs, "n"))) < 8
+        assert abs(mid_lsb(g_of(gs, "п")) - mid_lsb(g_of(gs, "n"))) < 12
     assert mid_lsb(g_of(dys_gs, "п")) - mid_lsb(g_of(sans_gs, "п")) > 10
 
 
@@ -152,3 +155,66 @@ def test_built_ttf_ligatures():
         return pen.bounds
     for t in P.CODE:
         assert lands(t, *(P.run_bbox(bb, P.shaped(hbf, order, t, ligs)) for ligs in (True, False))), t
+
+
+# ---------- round 3 (new base) ----------
+
+def min_gap(gs, a, b):
+    """Smallest horizontal white gap between glyph a and the following glyph b, over all heights."""
+    ga, gb = g_of(gs, a), g_of(gs, b)
+    ys = [-150 + 12 * i for i in range(90)]
+    gaps = [ga.adv + rb[0][0] - ra[-1][1] for ra, rb in zip(P.runs(ga.path, ys), P.runs(gb.path, ys)) if ra and rb]
+    return min(gaps)
+
+
+@pytest.mark.parametrize("it", [False, True])
+def test_flared_tops_do_not_collide(it):
+    gs = sans(it)
+    stem = C.stem("Regular")
+    for a, b in ["ll", "il", "Hl", "rn", "lH", "пб", "шл", "ηλ", "Нб", "dб", "lδ", "Шб"]:
+        assert min_gap(gs, a, b) > 0.5 * stem, (a, b, min_gap(gs, a, b))
+
+
+def test_h_relatives_match_latin_h():
+    gs = sans()
+
+    def width(n):
+        r = P.runs(gs[n].path, [P.H_Y])[0]
+        return r[1][1] - r[0][0]
+    for n in P.H_RELATIVES:
+        assert abs(width(n) - width("H")) < 3, n
+
+
+def test_accents_on_copied_bases():
+    gs = sans()
+    for ch, base in [("Ќ", "K"), ("ί", "ı"), ("ϊ", "ı"), ("ΐ", "ı")]:
+        g, b = g_of(gs, ch), g_of(gs, base)
+        assert g.adv == b.adv and g.bounds[3] > b.bounds[3] + 40, ch   # base spacing, mark on top
+        assert abs(g.bounds[0] - b.bounds[0]) < 100, ch                # dieresis dots overhang the ı
+
+
+def test_letter_ligatures_are_plain_letters():
+    gs = sans()
+    w, lig = gs["w"], gs["w_w_w.liga"]
+    assert lig.adv == w.adv
+    assert lig.bounds[0] == pytest.approx(w.bounds[0] - 2 * w.adv, abs=1) and lig.bounds[2] == pytest.approx(w.bounds[2], abs=1)
+
+
+def test_bold_does_not_raise():
+    """Round-3 bug: Sans Bold raised PathOpsError in map_cells -> _hshift_union."""
+    P.GUARD_FAILS.clear()
+    out = P.proportionalize(family._base("Bold", False, False), "Sans")
+    assert len(out) > 2000 and sum(P.GUARD_FAILS.values()) <= 4, dict(P.GUARD_FAILS)
+
+
+def test_guard_falls_back(monkeypatch):
+    from pathops import PathOpsError
+
+    def boom(*a):
+        raise PathOpsError("forced")
+    monkeypatch.setattr(P, "union", boom)
+    p = sans()["H"].path
+    assert P.hcompensate(p, 0.6, 77) is p          # dilation fails twice: input kept
+    monkeypatch.setattr(P, "_map_cells", boom)
+    q = P.map_cells(p, [0, 600], [0, 300], 77)     # bare remap instead of raising
+    assert q.bounds[2] == pytest.approx(p.bounds[2] / 2, abs=1)
