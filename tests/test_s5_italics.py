@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pipeline import comicify as K, config as C, family, geom, italic as I, sans
+from pipeline import comicify as K, config as C, dynamics, family, geom, italic as I, sans
 
 
 @pytest.fixture(scope="module")
@@ -59,7 +59,7 @@ def test_upright_cells(fu, fi):
 def test_slant(it):
     cm = it.by_unicode()
     for ch in "нпΠΗ":
-        assert I.slant_deg(it[cm[ord(ch)]].path) == pytest.approx(-C.ITALIC_ANGLE, abs=0.3), ch
+        assert I.slant_deg(it[cm[ord(ch)]].path) == pytest.approx(-C.ITALIC_ANGLE, abs=0.4), ch  # the cone tapers the stem edge the slant is read from
 
 
 def test_stem_matches_latin_italic(fu, fi):
@@ -73,5 +73,6 @@ def test_seq_runs_join(up, it):
     runs = I.seq_runs(it)
     assert len(runs) >= 10
     for stem, r in runs:
-        n_it = len(list(I.laid_out(it, r).contours))
-        assert n_it <= len(list(I.laid_out(up, r).contours)), stem
+        # ink groups, not contours: the holes between joined bars are contours too
+        n_it = len(dynamics.components(I.laid_out(it, r)))
+        assert n_it <= len(dynamics.components(I.laid_out(up, r))), stem
