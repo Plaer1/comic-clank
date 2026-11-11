@@ -27,7 +27,7 @@ from fontTools.pens.basePen import BasePen
 
 from . import config as C, glyphs
 from .dynamics import cone, top_flare
-from .geom import (bounds, clean, embolden, intersect, is_empty, offset, rect, remap,
+from .geom import (bounds, clean, difference, embolden, intersect, is_empty, offset, rect, remap,
                    stem_widths, thin, translate, union)
 from .glyphs import GlyphSet
 
@@ -310,6 +310,20 @@ def bottom_weight(p, s, xh, k=1.0):
     return p
 
 
+def _bar(p):
+    """Thickness of the thinnest horizontal stroke crossed by the vertical line through the middle."""
+    x0, _, x1, _ = bounds(p)
+    sec = intersect(p, rect((x0 + x1) / 2 - 1, -5000, (x0 + x1) / 2 + 1, 5000))
+    return min((c.bounds[3] - c.bounds[1] for c in sec.contours), default=0.0)
+
+
+def _lift_maps(s, d):
+    """Vertical maps for letters that get `d` of vertical growth per side afterwards."""
+    xh = xh_target(s)
+    return {"other": lambda y: d + y * (C.CAP - 2 * d) / FIRA_CAP,
+            "lower": _pwl([(0, d), (FIRA_XH, xh - d), (FIRA_ASC, NEUE_ASC + xh - C.XH - d)])}
+
+
 def _vsweep(p, d):
     """Grow ink up and down by d (sideways not at all): thickens bars, leaves stems alone."""
     for t in (-1.0, 1.0):
@@ -317,10 +331,118 @@ def _vsweep(p, d):
     return p
 
 
+GAP_STRIPS = 24
+
+
+def _scan(p, levels, horiz=True):
+    """Ink intervals on thin strips across the glyph: per level, sorted (a, b) along the axis.
+    One small intersect with a comb of 2-unit strips; no strokes, no stretched coordinates."""
+    comb = pathops.Path()
+    for v in levels:
+        comb.addPath(rect(-5000, v - 1, 5000, v + 1) if horiz else rect(v - 1, -5000, v + 1, 5000))
+    rows = [[] for _ in levels]
+    try:
+        cut = intersect(p, comb)
+    except pathops.PathOpsError:
+        return None  # skia refused: callers treat the scan as "no evidence"
+    for c in cut.contours:
+        x0, y0, x1, y1 = c.bounds
+        mid, iv = ((y0 + y1) / 2, (x0, x1)) if horiz else ((x0 + x1) / 2, (y0, y1))
+        rows[min(range(len(levels)), key=lambda i: abs(levels[i] - mid))].append(iv)
+    out = []
+    for row in rows:
+        merged = []
+        for a, b in sorted(row):
+            if merged and a <= merged[-1][1] + 0.5:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+            else:
+                merged.append((a, b))
+        out.append(merged)
+    return out
+
+
+def pockets(p, horiz=True, n=GAP_STRIPS):
+    """White pockets enclosed by ink on both sides along one axis (left/right when `horiz`,
+    else above/below): counters, the notches between a stem and a bowl (ю), crotches.
+    Returns (levels, [pocket]); a pocket is its white intervals [(strip, a, b)], linked
+    across neighbouring strips where they overlap. One-strip pockets are noise and dropped."""
+    if is_empty(p):
+        return [], []
+    x0, y0, x1, y1 = bounds(p)
+    lo, hi = (y0, y1) if horiz else (x0, x1)
+    levels = [lo + (hi - lo) * (i + 0.5) / n for i in range(n)]
+    rows = _scan(p, levels, horiz)
+    if rows is None:
+        return levels, []
+    whites = [[(a[1], b[0]) for a, b in zip(r, r[1:])] for r in rows]
+    found, prev = [], []            # prev: (white interval, pocket) on the strip before
+    for i, row in enumerate(whites):
+        cur = []
+        for a, b in row:
+            hit = []
+            for (pa, pb), pk in prev:
+                if min(b, pb) - max(a, pa) > 0 and not any(pk is h for h in hit):
+                    hit.append(pk)
+            pk = hit[0] if hit else []
+            for other in hit[1:]:   # two pockets that join: merge into the first
+                pk.extend(other)
+                cur = [(iv, pk if q is other else q) for iv, q in cur]
+                prev = [(iv, pk if q is other else q) for iv, q in prev]
+                found = [q for q in found if q is not other]
+            if not hit:
+                found.append(pk)
+            pk.append((i, a, b))
+            cur.append(((a, b), pk))
+        prev = cur
+    return levels, [pk for pk in found if len({i for i, _, _ in pk}) >= 2]
+
+
+def gaps(p, horiz=True):
+    """How many enclosed white pockets the glyph has along the axis (see pockets())."""
+    return len(pockets(p, horiz)[1])
+
+
+def lost_pockets(before, after, horiz=True, min_strips=4):
+    """Pockets of `before` (at least min_strips strips tall) with no white left in `after`.
+    Each path is scanned at its own strips, so a vertical remap between the two is fine."""
+    _, pks = pockets(before, horiz)
+    levels, _ = pockets(after, horiz)
+    rows = _scan(after, levels, horiz) if levels else []
+    if not rows:
+        return len([pk for pk in pks if len({i for i, _, _ in pk}) >= min_strips])
+    whites = [[(a[1], b[0]) for a, b in zip(r, r[1:])] for r in rows]
+    lost = 0
+    for pk in pks:
+        if len({i for i, _, _ in pk}) < min_strips:
+            continue
+        lost += not any(min(b, wb) - max(a, wa) > 1.0 for i, a, b in pk
+                        for j in (i - 1, i, i + 1) if 0 <= j < len(whites) for wa, wb in whites[j])
+    return lost
+
+
+def _keeps_gaps(q, sig, horiz=True, need=0.5):
+    """Every pocket of `sig` (= pockets() before the step) is still open in q: on at least
+    `need` of its strips, 30% or more of the white is left. A step that narrows or shortens
+    a pocket (a crotch moving up) passes; one that fills it or leaves a sliver fails."""
+    levels, pks = sig
+    if not pks:
+        return True
+    rows = _scan(q, levels, horiz)
+    if rows is None:
+        return True
+    whites = [[(a[1], b[0]) for a, b in zip(r, r[1:])] for r in rows]
+    for pk in pks:
+        ok = sum(any(min(b, wb) - max(a, wa) >= 0.3 * (b - a) for wa, wb in whites[i]) for i, a, b in pk)
+        if ok < need * len(pk):
+            return False
+    return True
+
+
 def _area(p):
     return 0.0 if is_empty(p) else abs(clean(p).area)
 
 
+DAMPED = {1.0: 0, 0.5: 0, 0.25: 0, 0.0: 0}  # glyphs by the share of cone/band/flare growth they kept
 FAILS = {"retried": 0, "kept": 0}  # skia ops that lost ink: fixed by a nudged retry / input kept
 
 
@@ -376,25 +498,28 @@ def _morph(p, r, grow_first):
     return None
 
 
-def round_safe(p, r):
+def round_safe(p, r, g0=((), ()), r_min=4.0):
     """Open (rounds convex corners), then close (rounds concave ones), each by up to r.
-    Each step halves its radius while it would change topology (erase a thin part,
-    fill a narrow gap), lose >5% or add >12% of the area; below 4 units it is skipped."""
+    Each step shrinks its radius (x0.7) while it would change topology (erase a thin part,
+    fill a narrow gap), lose >5% or add >12% of the area; the close also must keep every
+    enclosed gap (g0 = pockets() before growth). Below r_min the step is skipped."""
     if r <= 0 or is_empty(p):
         return p
     base = clean(p)
-    tiny = 0.25 * r * r
-    n0, a0 = _topo(base, tiny), _area(base)
+    n0 = _topo(base, 0.25 * r * r)
     for grow_first in (False, True):
-        rr = r
-        while rr >= 4:
+        rr, a0 = r, _area(base)
+        while rr >= r_min:
             q = _morph(base, rr, grow_first)
             a1 = _area(q) if q is not None else 0.0
-            if (q is not None and _topo(q, tiny) == n0 and 0.95 * a0 <= a1 <= 1.12 * a0
-                    and abs(abs(q.area) - a1) <= 0.01 * a1):
+            # an open can only remove ink: a result with more ink is a skia misfire (it once
+            # filled Bold Ю's notch with a wedge), so the open has an area ceiling too
+            if (q is not None and _topo(q, 0.25 * r * r) == n0
+                    and 0.95 * a0 <= a1 <= (1.12 if grow_first else 1.002) * a0
+                    and abs(abs(q.area) - a1) <= 0.01 * a1 and _keeps_gaps(q, g0, need=1 / 3)):
                 base = q
                 break
-            rr /= 2
+            rr *= 0.7
     return base
 
 
@@ -479,6 +604,12 @@ def fira_glyphs(weight, s, target_stem=None):
     bar_cc = hy[3] - hy[1] + eff - C.NEUE_STEM[weight]
     fy = src[src.by_unicode()[0x2D]].bounds
     bar_fira, stem_fira = fy[3] - fy[1], l_stem(src)
+    # Letters: Fira's crossbars are ~20% thinner than its stems; Neue is monoline. `lift` is
+    # the vertical-only growth per side that brings H's bar to the Latin H's bar, and the
+    # vertical maps squeeze by the same amount so cap, x-height and baseline don't move.
+    hb_cc = _bar(neue[neue.by_unicode()[0x48]].path) + eff - C.NEUE_STEM[weight]
+    hb_fira = _bar(src[src.by_unicode()[0x48]].path)
+    lift = max(0.0, (hb_cc - hb_fira * C.CAP / FIRA_CAP) / (2 * (1 - hb_fira / FIRA_CAP)))
 
     out, pre_area = GlyphSet(), {}
     for n, g in src.items():
@@ -515,6 +646,23 @@ def fira_glyphs(weight, s, target_stem=None):
                 # all round, bars the rest as a vertical-only sweep
                 d = (eff - stem_fira * sx) / 2
                 up = max(0.0, (bar_cc - bar_fira * sy) / 2 - d)
+            elif kind in ("lower", "other") and not edges and not g.mark and lift - delta >= 0.75:
+                raw, q = q, None
+                for d_up in (lift, lift / 2):   # thicker bars, unless that closes e's eye or a gap between bars
+                    f = _lift_maps(s, d_up)[kind]
+                    t = remap(raw, lambda x, y: (x, f(y)))
+                    t = offset(t, delta) if abs(delta) >= 0.75 else t
+                    # the sweep also undoes the height the stem offset took (Light) or added
+                    t2 = _grow(_vsweep, t, max(0.0, d_up - delta))
+                    if t2 is not t and _keeps_gaps(t2, pockets(t, horiz=False), horiz=False):
+                        q = t2
+                        break
+                if q is None:
+                    f = maps[kind]
+                    q = remap(raw, lambda x, y: (x, f(y)))
+                    q = offset(q, delta) if abs(delta) >= 0.75 else q
+                acc = q if acc is None else _grow(union, acc, q)
+                continue
             else:
                 f, dx = maps[kind], ((gb[0] + gb[2]) / 2 - cx) * (sx - 1)
                 q = remap(q, lambda x, y: (x + dx, f(y)))
@@ -534,14 +682,24 @@ def fira_glyphs(weight, s, target_stem=None):
                 box["lbrt".index(side)] = v
             box = rect(*box)
         pre_area[n] = _area(intersect(p, box) if box else p)
-        if "vtile" not in kinds:
-            if s >= 1:   # Dyslexic keeps the bulb bands; the base look has the soft cone
-                p = bottom_weight(p, C.band_s(s), xh, k_w)
-            elif s > 0:  # s <= 0 is the flat Slab base: no bottom growth, no flare
-                p = _grow(cone, p, xh, C.BASE["cone"] * k_w, C.BASE["cone_top"])
-            if s > 0 and not edges and _flare_ok(n, g, src, c):
-                p = _grow(top_flare, p, C.top_s(s), xh, k_w, eff)
-        p = round_safe(p, r)
+        g0 = pockets(p)
+        if "vtile" not in kinds and s > 0:  # s <= 0 is the flat Slab base: no bottom growth, no flare
+            flare = not edges and _flare_ok(n, g, src, c)
+            for m in (1.0, 0.5, 0.25):      # damp the sideways growth where it would fill a gap (Bold ю)
+                q = p
+                if s >= 1:   # Dyslexic keeps the bulb bands; the base look has the soft cone
+                    q = bottom_weight(q, C.band_s(s), xh, k_w * m)
+                else:
+                    q = _grow(cone, q, xh, C.BASE["cone"] * k_w * m, C.BASE["cone_top"])
+                if flare:
+                    q = _grow(top_flare, q, C.top_s(s), xh, k_w * m, eff)
+                if _keeps_gaps(q, g0):
+                    p = q
+                    DAMPED[m] += 1
+                    break
+            else:
+                DAMPED[0.0] += 1
+        p = round_safe(p, r, g0, r_min=min(4.0, 0.12 * eff))
         if box:
             p = intersect(p, box)
         out[n] = g.with_(path=p)
