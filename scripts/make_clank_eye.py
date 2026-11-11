@@ -132,7 +132,9 @@ def main():
         for name, solid in (("clank.eye", False), ("clank.eye.solid", True)):
             stroke, eye = STROKE[weight]
             data[f"{name}/{weight}"] = entry(jazzy(mark(stroke, eye, solid), stroke), False)
-            data[f"{name}/{weight}/mono"] = entry(jazzy(mark(stroke, eye, solid, MONO_WIDTH - 30), stroke), True)
+            # the mono eye is ~0.65 the size: lighter line and dynamics, or the eye fills in at Bold
+            m = 0.8 * stroke
+            data[f"{name}/{weight}/mono"] = entry(jazzy(mark(m, eye, solid, MONO_WIDTH - 20), 0.65 * m), True)
             stroke, eye = SLAB_STROKE[weight]
             data[f"{name}/{weight}/slab"] = entry(mark(stroke, eye, solid), False)
     OUT.parent.mkdir(parents=True, exist_ok=True)
