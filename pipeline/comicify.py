@@ -317,6 +317,15 @@ def _bar(p):
     return min((c.bounds[3] - c.bounds[1] for c in sec.contours), default=0.0)
 
 
+def _bar_cap(q, bar):
+    """Most vertical growth per side that keeps BAR_GAP between this glyph's parallel bars
+    (vertical pockets of near-constant width); no such pockets: no limit."""
+    _, pks = pockets(q, horiz=False)
+    gaps_ = [min(b - a for _, a, b in pk) for pk in pks
+             if len(pk) >= 6 and min(b - a for _, a, b in pk) >= 0.75 * max(b - a for _, a, b in pk)]
+    return (min(gaps_) - BAR_GAP * bar) / (2 + 2 * BAR_GAP) if gaps_ else 1e9
+
+
 def _lift_maps(s, d):
     """Vertical maps for letters that get `d` of vertical growth per side afterwards."""
     xh = xh_target(s)
@@ -332,6 +341,9 @@ def _vsweep(p, d):
 
 
 GAP_STRIPS = 24
+POCKET_MIN = 0.25   # a pocket kept through growth/rounding stays at least this x stem wide
+BAR_GAP = 0.5       # white between parallel bars (=, ≡) is planned at this x the bar thickness;
+                    # rounding takes a little, and the floor to hold is 0.45
 
 
 def _scan(p, levels, horiz=True):
@@ -420,10 +432,12 @@ def lost_pockets(before, after, horiz=True, min_strips=4):
     return lost
 
 
-def _keeps_gaps(q, sig, horiz=True, need=0.5):
+def _keeps_gaps(q, sig, horiz=True, need=0.5, min_w=0.0):
     """Every pocket of `sig` (= pockets() before the step) is still open in q: on at least
-    `need` of its strips, 30% or more of the white is left. A step that narrows or shortens
-    a pocket (a crotch moving up) passes; one that fills it or leaves a sliver fails."""
+    `need` of its strips, 30% or more of the white is left and at least `min_w` units of it.
+    Strips where the pocket was already narrower than min_w (a crotch's tip) don't count
+    either way. A step that narrows or shortens a pocket passes; one that fills it or
+    leaves a hairline fails."""
     levels, pks = sig
     if not pks:
         return True
@@ -432,8 +446,10 @@ def _keeps_gaps(q, sig, horiz=True, need=0.5):
         return True
     whites = [[(a[1], b[0]) for a, b in zip(r, r[1:])] for r in rows]
     for pk in pks:
-        ok = sum(any(min(b, wb) - max(a, wa) >= 0.3 * (b - a) for wa, wb in whites[i]) for i, a, b in pk)
-        if ok < need * len(pk):
+        wide = [(i, a, b) for i, a, b in pk if b - a >= min_w] or pk
+        ok = sum(any(min(b, wb) - max(a, wa) >= max(0.3 * (b - a), min(b - a - 0.5, min_w))
+                     for wa, wb in whites[i]) for i, a, b in wide)
+        if ok < need * len(wide):
             return False
     return True
 
@@ -498,7 +514,7 @@ def _morph(p, r, grow_first):
     return None
 
 
-def round_safe(p, r, g0=((), ()), r_min=4.0):
+def round_safe(p, r, g0=((), ()), r_min=4.0, min_w=0.0):
     """Open (rounds convex corners), then close (rounds concave ones), each by up to r.
     Each step shrinks its radius (x0.7) while it would change topology (erase a thin part,
     fill a narrow gap), lose >5% or add >12% of the area; the close also must keep every
@@ -507,6 +523,7 @@ def round_safe(p, r, g0=((), ()), r_min=4.0):
         return p
     base = clean(p)
     n0 = _topo(base, 0.25 * r * r)
+    gv = pockets(base, horiz=False)  # white between bars (=, E): a close must not fill it either
     for grow_first in (False, True):
         rr, a0 = r, _area(base)
         while rr >= r_min:
@@ -516,7 +533,8 @@ def round_safe(p, r, g0=((), ()), r_min=4.0):
             # filled Bold Ю's notch with a wedge), so the open has an area ceiling too
             if (q is not None and _topo(q, 0.25 * r * r) == n0
                     and 0.95 * a0 <= a1 <= (1.12 if grow_first else 1.002) * a0
-                    and abs(abs(q.area) - a1) <= 0.01 * a1 and _keeps_gaps(q, g0, need=1 / 3)):
+                    and abs(abs(q.area) - a1) <= 0.01 * a1 and _keeps_gaps(q, g0, need=0.5, min_w=min_w)
+                    and (not grow_first or _keeps_gaps(q, gv, horiz=False, need=0.5, min_w=min_w))):
                 base = q
                 break
             rr *= 0.7
@@ -604,6 +622,10 @@ def fira_glyphs(weight, s, target_stem=None):
     bar_cc = hy[3] - hy[1] + eff - C.NEUE_STEM[weight]
     fy = src[src.by_unicode()[0x2D]].bounds
     bar_fira, stem_fira = fy[3] - fy[1], l_stem(src)
+    # `=`: the white between its bars must stay >= BAR_GAP x the bar. With growth g per side the
+    # bar is T + 2g and the gap G - 2g, so g <= (G - BAR_GAP*T) / (2 + 2*BAR_GAP). Unscaled here.
+    eb = [v for iv in _scan(src[src.by_unicode()[0x3D]].path, [300.0], horiz=False)[0] for v in iv]
+    eq_cap = ((eb[2] - eb[1]) - BAR_GAP * (eb[1] - eb[0])) / (2 + 2 * BAR_GAP) if len(eb) >= 4 else 1e9
     # Letters: Fira's crossbars are ~20% thinner than its stems; Neue is monoline. `lift` is
     # the vertical-only growth per side that brings H's bar to the Latin H's bar, and the
     # vertical maps squeeze by the same amount so cap, x-height and baseline don't move.
@@ -644,8 +666,13 @@ def fira_glyphs(weight, s, target_stem=None):
                 q = remap(q, lambda x, y: (cx + (x - cx) * sx, NEUE_AXIS + (y - FIRA_AXIS) * sy))
                 # Fira's bars are thinner than its stems and Neue is monoline: stems get `d`
                 # all round, bars the rest as a vertical-only sweep
-                d = (eff - stem_fira * sx) / 2
-                up = max(0.0, (bar_cc - bar_fira * sy) / 2 - d)
+                grow_v = (bar_cc - bar_fira * sy) / 2          # per side, to reach the Latin bar
+                cap = eq_cap * sy                              # same on every piece of a run and on `equal`
+                if not edges:                                  # tighter bar stacks (≡, ===): their own gap rules
+                    cap = min(cap, _bar_cap(q, bar_fira * sy))
+                grow_v = min(grow_v, max(cap, 0.0))
+                d = min((eff - stem_fira * sx) / 2, grow_v)
+                up = max(0.0, grow_v - d)
             elif kind in ("lower", "other") and not edges and not g.mark and lift - delta >= 0.75:
                 raw, q = q, None
                 for d_up in (lift, lift / 2):   # thicker bars, unless that closes e's eye or a gap between bars
@@ -693,13 +720,13 @@ def fira_glyphs(weight, s, target_stem=None):
                     q = _grow(cone, q, xh, C.BASE["cone"] * k_w * m, C.BASE["cone_top"])
                 if flare:
                     q = _grow(top_flare, q, C.top_s(s), xh, k_w * m, eff)
-                if _keeps_gaps(q, g0):
+                if _keeps_gaps(q, g0, need=0.75, min_w=POCKET_MIN * eff):
                     p = q
                     DAMPED[m] += 1
                     break
             else:
                 DAMPED[0.0] += 1
-        p = round_safe(p, r, g0, r_min=min(4.0, 0.12 * eff))
+        p = round_safe(p, r, g0, r_min=min(4.0, 0.12 * eff), min_w=POCKET_MIN * eff)
         if box:
             p = intersect(p, box)
         out[n] = g.with_(path=p)

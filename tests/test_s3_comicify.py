@@ -221,3 +221,29 @@ def test_letters_keep_their_gaps(weight, s):
     assert not lost, lost[:20]
     for n in ("uni044E", "uni042E"):
         assert K.gaps(gs[n].path) >= 3, n
+
+
+@pytest.mark.parametrize("s", [C.SANS_DYNAMICS, C.DYS_DYNAMICS])
+def test_equal_family_keeps_its_gap(s):
+    """Bold: the white between the bars of = and everything built on it stays >= 0.45 x the bar,
+    and every piece of a run carries the bars at the same height as plain `equal`."""
+    gs = K.fira_glyphs("Bold", s)
+
+    def bars(n, x):
+        return [v for iv in K._scan(gs[n].path, [x], horiz=False)[0] for v in iv]
+
+    ref = bars("equal", 300)
+    assert len(ref) == 4
+    spots = {"equal": [300], "equal_middle.seq": [-5, 300, 605], "equal_equal.liga": [0],
+             "greater_equal_start.seq": [605], "greater_equal_middle.seq": [-5, 605],
+             "greater_equal_end.seq": [-5], "less_equal_start.seq": [605]}
+    for n, xs in spots.items():
+        for x in xs:
+            b = bars(n, x)
+            assert len(b) == 4, (n, x, b)
+            assert b[2] - b[1] >= 0.45 * max(b[1] - b[0], b[3] - b[2]), (n, x, b)
+            if n.endswith(".seq"):
+                assert b == pytest.approx(ref, abs=1.5), (n, x)
+    for n in ("equal_equal_equal.liga", gs.by_unicode()[0x2261]):   # three bars: ===, ≡
+        b = bars(n, sum(gs[n].bounds[0::2]) / 2)
+        assert len(b) == 6 and min(b[2] - b[1], b[4] - b[3]) >= 0.45 * (b[1] - b[0]), (n, b)
