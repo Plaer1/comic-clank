@@ -1,4 +1,4 @@
-"""S7: Comic Clank Mono fitting, straight from family.build (no fontmake)."""
+"""S7: Comic Clank Mono / Dyslexic Mono fitting, on the pre-mono glyph sets (no fontmake)."""
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -7,62 +7,93 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pipeline import config as C, family, mono  # noqa: E402
-from pipeline.geom import bounds, stem_widths  # noqa: E402
+from pipeline import config as C, dyslexic, family, mono  # noqa: E402
+from pipeline.geom import bounds, is_empty, stem_widths  # noqa: E402
 
 CELL_FIXED = (".liga", ".spacer", ".seq")
+STYLES = [("Regular", False, False), ("Regular", True, False), ("Bold", False, False), ("Regular", False, True)]
 
 
 @lru_cache(maxsize=None)
-def built(fam="Mono", it=False):
-    return family.build(fam, "Regular", it)
+def sets(weight="Regular", it=False, dys=False):
+    """(input to the mono stage, its output)."""
+    base = family._base(weight, it, dys)
+    if dys:
+        base = dyslexic.dyslexify(base, weight, it)
+    return base, mono.monospace(base, weight, dys)
 
 
 def g(gs, ch):
     return gs[gs.by_unicode()[ord(ch)]]
 
 
-@pytest.mark.parametrize("it", [False, True])
-def test_advances(it):
-    gs = built("Mono", it)
+def ink_of(base, dys):
+    return mono._Fitter(base, 0, mono._italic_tan(base), dys).ink  # italics judged deslanted
+
+
+@pytest.mark.parametrize("style", STYLES)
+def test_advances(style):
+    _, gs = sets(*style)
     bad = [n for n, x in gs.items() if x.adv != (0 if x.mark else C.MONO_ADV)]
     assert not bad, bad[:10]
 
 
-@pytest.mark.parametrize("it", [False, True])
-def test_no_ink_spill(it):
-    gs = built("Mono", it)
-    ink = mono._Fitter(gs, 0, mono._italic_tan(gs), False).ink  # italics judged deslanted
-    spill = [n for n, x in gs.items() if not x.mark and x.origin != "fira"
+@pytest.mark.parametrize("style", STYLES)
+def test_no_ink_spill(style):
+    base, gs = sets(*style)
+    ink = ink_of(base, style[2])
+    spill = [n for n, x in gs.items() if not x.mark and x.origin != "fira" and not is_empty(x.path)
              and not any(t in n for t in CELL_FIXED)
              and (ink(x.path)[0] < -20.5 or ink(x.path)[2] > 620.5)]
     assert not spill, spill[:10]
 
 
-def test_condensed_stems_kept():
-    gs, tgt = built(), mono.target_stem("Regular", False)
-    for ch, y in (("m", 300), ("M", 380)):
-        runs = stem_widths(g(gs, ch).path, y)
-        assert len(runs) >= 3
-        assert all(abs(r - tgt) / tgt < 0.10 for r in runs[1:]), (ch, runs)  # first run = bottom-weighted join
-        assert abs(min(runs) - tgt) / tgt < 0.05, (ch, runs)
+@pytest.mark.parametrize("style", STYLES)
+def test_neighbours_do_not_touch(style):
+    base, gs = sets(*style)
+    ink = ink_of(base, style[2])
+    for a, b in ("ll", "il", "HH", "mm", "MM", "WW", "Il"):
+        gap = C.MONO_ADV - ink(g(gs, a).path)[2] + ink(g(gs, b).path)[0]
+        assert gap >= 20, (a + b, gap)
 
 
-def test_mono_forms():
-    gs = built()
-    for ch in "ilrj":
+def test_regular_condensed_stems_match_sans():
+    base, gs = sets()
+    for ch, y in (("m", 0.5 * C.xh()), ("M", 0.5 * C.CAP)):
+        was, now = stem_widths(g(base, ch).path, y), stem_widths(g(gs, ch).path, y)
+        assert len(now) == len(was) >= 3, (ch, now)
+        assert all(abs(n - w) / w < 0.06 for n, w in zip(now, was)), (ch, was, now)
+
+
+def test_bold_outer_stems_full_inner_lighter():
+    base, gs = sets("Bold")
+    was = sorted(stem_widths(g(base, "M").path, 0.5 * C.CAP))  # stem_widths isn't in x order:
+    now = sorted(stem_widths(g(gs, "M").path, 0.5 * C.CAP))    # the two widest runs are the legs
+    assert len(now) == 4, now  # legs and both arms still stand apart
+    assert all(abs(n - w) / w < 0.08 for n, w in zip(now[2:], was[2:])), (was, now)
+    assert all(0.55 * w < n < 0.8 * w for n, w in zip(now[:2], was[:2])), (was, now)
+    m_was, m_now = stem_widths(g(base, "m").path, 0.5 * C.xh()), stem_widths(g(gs, "m").path, 0.5 * C.xh())
+    assert all(abs(n - w) / w < 0.06 for n, w in zip(m_now, m_was)), (m_was, m_now)  # Bold m fits at full weight
+
+
+@pytest.mark.parametrize("dys", [False, True])
+def test_mono_forms(dys):
+    base, gs = sets("Regular", False, dys)
+    for ch, grow in (("i", 60), ("l", 60), ("ł", 60), ("r", 20), ("j", -2)):  # j's flag sits over its hook
         x0, _, x1, _ = bounds(g(gs, ch).path)
-        assert x1 - x0 > 250, ch  # flag/foot spread across the cell
+        bx0, _, bx1, _ = bounds(g(base, ch).path)
+        assert x1 - x0 > bx1 - bx0 + grow, ch  # flag/foot spread across the cell
     # accented i keeps the base's stem position
     i, ia = g(gs, "i"), g(gs, "í")
     assert bounds(i.path)[1] == pytest.approx(bounds(ia.path)[1], abs=1)
     assert stem_widths(i.path, 250) == pytest.approx(stem_widths(ia.path, 250), abs=1)
 
 
-def test_fira_cells_untouched():
-    gs, base = built(), family._base("Regular", False, False)
+@pytest.mark.parametrize("style", STYLES)
+def test_fira_cells_and_marks_untouched(style):
+    base, gs = sets(*style)
     for n, x in gs.items():
-        if x.origin == "fira" and base[n].adv == C.MONO_ADV:
+        if x.mark or (x.origin == "fira" and base[n].adv == C.MONO_ADV):
             assert x.path is base[n].path, n
 
 

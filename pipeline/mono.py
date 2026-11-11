@@ -7,18 +7,22 @@ Rules by origin:
   - "fira": already drawn for 600 cells. Geometry and advance kept, so box drawing,
     ligatures, spacers and .seq pieces stay where S6 expects them.
   - "neue" (and "built" glyphs whose base is Neue): proportional, so fitted.
-      * wider than ROOM: condensed about the ink's left edge, then the vertical-stem
-        weight lost to condensing is put back with a horizontal-only embolden (outline
-        stretched STRETCH x vertically, emboldened, unstretched: horizontals gain ~1/STRETCH).
-      * i j l r (and dotless/Cyrillic/accented forms): Fira-style mono forms, drawn
+      * wider than ROOM: condensed, then the vertical-stem weight lost to condensing is
+        put back with a horizontal-only embolden (outline stretched STRETCH x vertically,
+        emboldened, unstretched: horizontals gain ~1/STRETCH). Very wide glyphs may use
+        the cell up to ROOM_MAX. When full stems would close the counters (Bold M W m w),
+        the inner strokes get lighter and the outer strokes are stretched back towards
+        full weight (see _Fitter.condense).
+      * i j l r ł (and dotless/Cyrillic/accented forms): Fira-style mono forms, drawn
         as round-capped strokes (flag, foot, l tail) sized from the glyph's own stem.
-      * everything else keeps its sidebearing balance: the advance box is centred.
+      * everything else keeps its sidebearing balance: the advance box is centred,
+        then nudged so the ink keeps MARGIN to the cell edge (neighbours never touch).
     Italics are fitted in unslanted space so the slant angle survives condensing.
   - "built" accented glyphs reuse their base's fit (same scale, shift, slabs), so marks
     stay aligned. If that spills out of the cell they are shifted in, else refitted alone.
   - "built" ligatures (.liga made of Neue parts) are rebuilt from the fitted parts at
     Fira's component offsets, keeping Fira's negative-LSB placement.
-  - Neue/built combining marks: adv 0, recentred over the previous 600 cell (x = -300).
+  - Combining marks: adv 0, outline untouched (features.mark_features places them).
 """
 import math
 
@@ -30,16 +34,24 @@ from .geom import (Path, _stroked, bounds, clean, difference, embolden, intersec
 
 ADV = C.MONO_ADV
 ROOM = 530        # widest ink before condensing (mockup value: 35 units each side)
+ROOM_MAX = 575    # very wide glyphs (M W m) may use the cell up to this ink width
+ROOM_GROW = 0.3   # share of the excess over ROOM a wide glyph keeps
+MARGIN = 12       # clear space kept between fitted ink and the cell edge
+COUNTER = 0.55    # mean mid-height counter >= this x the inner stroke weight
+INNER_DROP = 0.42  # most weight the inner strokes may lose (share of the stem)
+OUTER_DROP = (0.0, 0.25)  # most weight an outer stroke may lose: upright stem, diagonal
+FOOT_GAP = 0.1    # feet of neighbouring strokes stay this x the stem apart
+BLEND = 0.4       # easing band of an outer-stroke stretch, x the stroke width
 STRETCH = 8.0     # vertical stretch for the horizontal-only embolden
 FAR = 5000
 SPILL = (-20, ADV + 20)
-GAP_KEEP = 0.5   # stem regain may use at most this share of the mean mid-height counter (Bold M W)
 ITALIC_MID = 300  # italic ink is judged deslanted about this height
 CELL_FIXED = (".liga", ".spacer", ".seq")
 MID_Y = 250       # stem probe height (below every x-height, above every descender)
+PROBES = (130, 190, 250)
 
 # Root Neue glyph -> mono form. Accented/Cyrillic forms resolve to these through components.
-SLAB = {"i": "i", "dotlessi": "i", "j": "j", "uni0237": "j", "l": "l", "r": "r"}
+SLAB = {"i": "i", "dotlessi": "i", "j": "j", "uni0237": "j", "l": "l", "lslash": "l", "r": "r"}
 # Stroke lengths (centreline, from the stem centre), from Fira 400's i j l r scaled to CC.
 FLAG = {"i": 150, "j": 180, "l": 165, "r": 90}
 FOOT = {"i": (160, 160), "r": (90, 115)}
@@ -62,6 +74,67 @@ def hbolden(p, d):
     return embolden(p, d * 0.6)  # shortcut: uniform fallback (never hit in the checked styles)
 
 
+def widen(u, side):
+    """Stretch one outer stroke to full weight. side = (t, ym, lo, hi, a, left): in
+    coordinates sheared so the stroke stands upright (x - t*(y - ym)), x in [lo, hi] is
+    scaled by a, eased back to 1 over BLEND x the stroke width on both sides. The glyph's
+    interior stays put, so the stroke grows outward and no counter closes."""
+    t, ym, lo, hi, a, left = side
+    b = BLEND * (hi - lo)
+    n = 120
+    x0, x1 = lo - b, hi + b
+    step = (x1 - x0) / n
+
+    def slope(x):
+        e = (lo - x) / b if x < lo else (x - hi) / b if x > hi else 0.0
+        e = min(1.0, max(0.0, e))
+        return a + (1 - a) * e * e * (3 - 2 * e)
+
+    acc = [0.0]  # integral of (slope - 1) from x0
+    for i in range(n):
+        acc.append(acc[-1] + step * (slope(x0 + (i + 0.5) * step) - 1))
+    total = acc[-1]
+
+    def grow(x):  # extra length accumulated between x0 and x
+        if x <= x0:
+            return 0.0
+        if x >= x1:
+            return total
+        q = (x - x0) / step
+        i = min(n - 1, int(q))
+        return acc[i] + (acc[i + 1] - acc[i]) * (q - i)
+
+    def f(x, y):
+        off = t * (y - ym)
+        xs = x - off
+        return (xs + grow(xs) - (total if left else 0.0) + off, y)
+    return remap(u, f)
+
+
+def outer_stroke(u, x0, y0, x1, y1, s, left):
+    """(t, ym, lo, hi, perpendicular weight) of the outermost stroke on one side, or None
+    when that side isn't a clean stroke. Probed where the run is narrow: joins (M's vertex,
+    m's arches, W's feet) make the run wide and are skipped."""
+    h = y1 - y0
+    hits = []
+    for f in (0.28, 0.4, 0.5, 0.6, 0.7):
+        runs = _runs(u, y0 + f * h)
+        if len(runs) >= 2:
+            hits.append((y0 + f * h, runs[0] if left else runs[-1]))
+    if len(hits) < 2:
+        return None
+    wmin = min(r[1] - r[0] for _, r in hits)
+    clean_ = [(y, r) for y, r in hits if r[1] - r[0] < 1.25 * wmin]
+    if len(clean_) < 2 or wmin > 1.8 * s:
+        return None
+    (ya, ra), (yb, rb) = clean_[0], clean_[-1]
+    t = ((rb[0] + rb[1]) - (ra[0] + ra[1])) / 2 / (yb - ya)
+    ym = (ya + yb) / 2
+    lo = (ra[0] - t * (ya - ym) + rb[0] - t * (yb - ym)) / 2
+    hi = (ra[1] - t * (ya - ym) + rb[1] - t * (yb - ym)) / 2
+    return t, ym, lo, hi, (hi - lo) / math.sqrt(1 + t * t)
+
+
 def _stroke(pts, w):
     """Round-capped stroke of width w along a polyline/curve spec: [(x, y) | ((c1), (c2), (p))]."""
     p = Path()
@@ -80,33 +153,44 @@ def _runs(p, y):
     return sorted((c.bounds[0], c.bounds[2]) for c in intersect(p, rect(-FAR, y - 1, FAR, y + 1)).contours)
 
 
+def _stem(p, kind):
+    """(x0, x1) of the main stem: the narrowest run over a few low probe heights (ł's slash
+    and r's arm make some of them wide). j's stem is its rightmost run."""
+    best = None
+    for y in PROBES:
+        runs = _runs(p, y)
+        if runs:
+            r = runs[-1] if kind == "j" else runs[0]
+            if best is None or r[1] - r[0] < best[1] - best[0]:
+                best = r
+    return best
+
+
 def slab(p, kind, tail=True):
     """Add Fira-style mono flag/foot/tail to an i j l r outline (unslanted, upright coords)."""
-    runs = _runs(p, MID_Y)
-    if not runs:
+    run = _stem(p, kind)
+    if run is None:
         return p  # shape we don't recognise (e.g. a replaced dyslexic form): leave it
-    x0, x1 = runs[-1] if kind == "j" else runs[0]
-    cx, sw = (x0 + x1) / 2, x1 - x0
+    cx, sw = (run[0] + run[1]) / 2, run[1] - run[0]
     col = [c.bounds for c in intersect(p, rect(cx - 3, -FAR, cx + 3, FAR)).contours]
     stem = next((b for b in col if b[1] <= MID_Y <= b[3]), None)
     if stem is None:
         return p
     ybot, ytop = stem[1], stem[3]
-    low = [r for r in _runs(p, ybot + 30) if r[0] <= cx <= r[1]]
-    swb = low[0][1] - low[0][0] if low else sw  # bottom-weighted stem width
-    swb = min(swb, 1.4 * sw)
     out = union(p, _stroke([(cx, ytop - sw / 2), (cx - FLAG[kind], ytop - sw / 2)], sw))
     if kind in FOOT:
         a, b = FOOT[kind]
-        out = union(out, _stroke([(cx - a, ybot + swb / 2), (cx + b, ybot + swb / 2)], swb))
+        out = union(out, _stroke([(cx - a, ybot + sw / 2), (cx + b, ybot + sw / 2)], sw))
     elif kind == "l" and tail:
-        yb = ybot + swb / 2
-        ycut = yb + TAIL_R + 20
-        out = difference(out, rect(cx - sw, ybot - 60, cx + sw, ycut))
+        ycut = ybot + sw / 2 + TAIL_R + 30
+        at = [r for r in _runs(p, ycut + 20) if r[0] <= cx <= r[1]]  # the cone-widened stem where the tail takes over
+        tx, tw = ((at[0][0] + at[0][1]) / 2, min(at[0][1] - at[0][0], 1.35 * sw)) if at else (cx, sw)
+        yb = ybot + tw / 2
+        out = difference(out, rect(cx - 1.3 * sw, ybot - 60, cx + 1.3 * sw, ycut))
         k = TAIL_R * 0.5523
-        out = union(out, _stroke([(cx, ycut + 20), (cx, yb + TAIL_R),
-                                  ((cx, yb + TAIL_R - k), (cx + TAIL_R - k, yb), (cx + TAIL_R, yb)),
-                                  (cx + TAIL_X, yb + TAIL_RISE)], swb))
+        out = union(out, _stroke([(tx, ycut + 20), (tx, yb + TAIL_R),
+                                  ((tx, yb + TAIL_R - k), (tx + TAIL_R - k, yb), (tx + TAIL_R, yb)),
+                                  (tx + TAIL_X, yb + TAIL_RISE)], tw))
     return out
 
 
@@ -134,39 +218,120 @@ class _Fitter:
         return None
 
     def transform(self, p, prm):
-        """prm = (k, x0, d, kind, dx): condense about x0 by k, regain d, slabs, reshear, shift."""
-        k, x0, d, kind, dx = prm
-        if k == 1 and not kind:
+        """prm = (shape, kind, dx): reshape the unslanted outline (None = keep), mono forms,
+        reshear, shift."""
+        shape, kind, dx = prm
+        if shape is None and not kind:
             return translate(p, dx)
         u = _shear(p, -self.tan)
-        if k != 1:
-            u = hbolden(remap(u, lambda x, y: (x0 + (x - x0) * k, y)), d / 2)
+        if shape is not None:
+            u = shape(u)
         if kind:
             u = slab(u, kind, tail=not self.dys)  # S9 already gives dyslexic l a foot curl
         return translate(_shear(u, self.tan), dx)
 
+    def condense(self, u, room):
+        """-> shape(u): condense u's ink to `room`, strokes back at their own weight where
+        the counters allow. Otherwise (Bold M W w) the inner strokes get lighter, down to
+        1 - INNER_DROP of that weight, and the outer strokes are stretched back towards
+        full weight (upright stems all the way, diagonals to 1 - OUTER_DROP)."""
+        x0, y0, x1, y1 = bounds(u)
+        ink, h = x1 - x0, y1 - y0
+
+        def mid(v, vy0, vh):  # the mid-height scanline with the most strokes, and its counters
+            runs = max((_runs(v, vy0 + f * vh) for f in (0.5, 0.4, 0.6)), key=len)
+            return runs, [b[0] - a[1] for a, b in zip(runs, runs[1:])]
+
+        def feet(v, vy0, vh):  # strokes standing apart just above the baseline (cones, dyslexic bulbs)
+            r = _runs(v, vy0 + 0.12 * vh)
+            return len(r) if all(b[0] - a[1] >= FOOT_GAP * self.stem for a, b in zip(r, r[1:])) else 0
+
+        runs, gaps = mid(u, y0, h)
+        nfeet = feet(u, y0, h)
+        widths = sorted(b - a for a, b in runs)
+        s = widths[len(widths) // 2] if widths else self.stem  # this glyph's own stroke weight
+        s = self.stem if s > 1.8 * self.stem else min(max(s, 0.75 * self.stem), 1.5 * self.stem)
+        g = sum(gaps) / len(gaps) if gaps else 0.0
+        sides = [outer_stroke(u, x0, y0, x1, y1, s, left) for left in (True, False)] if len(runs) > 2 else [None, None]
+        drop = [OUTER_DROP[abs(sd[0]) > 0.25] if sd else None for sd in sides]
+
+        def plan(lam, room_):
+            inner = s * (1 - INNER_DROP * lam)
+            outer = [(sd[4] * (1 - dr * lam), math.sqrt(1 + sd[0] ** 2)) for sd, dr in zip(sides, drop) if sd and lam]
+            k = (room_ - inner - sum((o - inner) * r for o, r in outer)) / (ink - s)
+            if k * s > inner:  # plain condensing already leaves more than `inner`: never thin strokes
+                k = (room_ - sum(o * r for o, r in outer)) / (ink - s * sum(r for _, r in outer))
+                inner = k * s
+            return inner, k
+
+        def make(lam, room_):
+            inner, k = plan(lam, room_)
+            d = inner - k * s
+
+            def stage1(v):
+                v = remap(v, lambda x, y: (x0 + (x - x0) * k, y))
+                # a hairline offset buys nothing and skia can fill a notch on it
+                return hbolden(v, d / 2) if d > 1.5 else v
+
+            c = stage1(u)
+            todo = []
+            if lam > 0:
+                for sd, dr, left in zip(sides, drop, (True, False)):
+                    now = sd and outer_stroke(c, *bounds(c), s, left)
+                    if now:
+                        a = min(2.2, sd[4] * (1 - dr * lam) / now[4])
+                        if a > 1.03:
+                            todo.append(now[:4] + (a, left))
+
+            def shape(v):
+                v = stage1(v)
+                for side in todo:
+                    v = widen(v, side)
+                return v
+            return shape
+
+        lam = 0.0
+        while lam < 1 and gaps:  # estimate: counters after condensing and regain
+            inner, k = plan(lam, room)
+            if k * (g + s) - inner >= COUNTER * inner:
+                break
+            lam = min(1.0, lam + 0.05)
+        while True:
+            shape = make(lam, room)
+            c = shape(u)
+            bx0, by0, bx1, by1 = bounds(c)
+            if abs(bx1 - bx0 - room) > 2:  # the plan is close, not exact: one correction
+                shape = make(lam, room + room - (bx1 - bx0))
+                c = shape(u)
+                bx0, by0, bx1, by1 = bounds(c)
+            cruns, cgaps = mid(c, by0, by1 - by0)
+            inner = plan(lam, room)[0]
+            # measured: no stroke merged, the counters breathe, and none lost more than
+            # half of its plainly scaled size (M's slots beside the vertex are small to begin with)
+            if lam >= 1 or not gaps or (len(cruns) == len(runs) and sum(cgaps) / len(cgaps) >= COUNTER * inner
+                                        and all(c >= 0.5 * v * room / ink for c, v in zip(cgaps, gaps))
+                                        and feet(c, by0, by1 - by0) >= nfeet):
+                return shape
+            lam = min(1.0, lam + 0.1)
+
     def own_params(self, g, kind):
         u = _shear(g.path, -self.tan)
-        x0, y0, x1, y1 = bounds(u)
-        ink, s = x1 - x0, self.stem
-        k = (ROOM - s) / (ink - s) if ink > ROOM else 1.0
-        d = (1 - k) * s
-        if k != 1:  # keep counters open: 4 full Bold strokes don't fit in ROOM, so M/W regain less
-            runs = _runs(remap(u, lambda x, y: (x0 + (x - x0) * k, y)), (y0 + y1) / 2)
-            gaps = [b[0] - a[1] for a, b in zip(runs, runs[1:])]
-            if gaps:
-                d = min(d, GAP_KEEP * sum(gaps) / len(gaps))
-        prm = (k, x0, d, kind, 0)
-        if k == 1 and not kind:
-            return prm[:4] + ((ADV - g.adv) / 2,)  # keep the designed sidebearing balance
+        x0, _, x1, _ = bounds(u)
+        ink = x1 - x0
+        if ink <= ROOM:
+            if not kind:
+                return (None, None, (ADV - g.adv) / 2)  # keep the designed sidebearing balance
+            prm = (None, kind, 0)
+        else:
+            prm = (self.condense(u, min(ROOM_MAX, ROOM + ROOM_GROW * (ink - ROOM))), kind, 0)
         bx0, _, bx1, _ = self.ink(self.transform(g.path, prm))
-        return prm[:4] + (ADV / 2 - (bx0 + bx1) / 2,)
+        return prm[:2] + (ADV / 2 - (bx0 + bx1) / 2,)
 
     def param_for(self, name):
         if name not in self.params:
             g = self.gs[name]
             if g.origin == "fira" and g.adv == ADV:
-                self.params[name] = (1.0, 0, 0, None, 0)
+                self.params[name] = (None, None, 0)
             elif g.origin == "fira":  # Fira glyph a later stage (S9) respaced: refit, no mono forms
                 self.params[name] = self.own_params(g, None)
             else:
@@ -178,15 +343,10 @@ class _Fitter:
         if name in self.out:
             return self.out[name]
         g = self.gs[name]
-        if g.origin == "fira" and (g.adv == ADV or g.mark):
+        if g.mark or (g.origin == "fira" and g.adv == ADV):
             r = g
         elif g.origin == "fira" and any(t in name for t in CELL_FIXED):
             r = g.with_(adv=ADV)  # S6 places these by exact negative LSB: never move
-        elif g.mark:
-            r = g
-            if not is_empty(g.path):
-                x0, _, x1, _ = bounds(g.path)
-                r = g.with_(path=translate(g.path, -ADV / 2 - (x0 + x1) / 2), adv=0)
         elif ".liga" in name and g.components:
             parts = [translate(self.fit(c).path, dx + dy * self.tan, dy) for c, dx, dy in g.components]
             p = parts[0]
@@ -201,8 +361,12 @@ class _Fitter:
             if x1 - x0 > SPILL[1] - SPILL[0]:  # too wide even shifted: fit this glyph on its own
                 p = self.transform(g.path, self.own_params(g, None))  # plain condense: mono forms would widen it again
                 x0, _, x1, _ = self.ink(p)
-            if x0 < SPILL[0] or x1 > SPILL[1]:  # shift in, keeping the base's shape
-                lo, hi = (0, ADV) if x1 - x0 <= ADV else SPILL
+                if x1 - x0 > SPILL[1] - SPILL[0]:  # odd shape the stroke logic overshot on (onehalf): plain squeeze
+                    p = scale(p, ROOM_MAX / (x1 - x0), 1)
+                    x0, _, x1, _ = self.ink(p)
+            # shift in, keeping the base's shape: clear of the neighbours when the ink allows
+            lo, hi = next(((a, b) for a, b in ((MARGIN, ADV - MARGIN), (0, ADV), SPILL) if x1 - x0 <= b - a), SPILL)
+            if x0 < lo or x1 > hi:
                 p = translate(p, lo - x0 if x0 < lo else hi - x1)
             r = g.with_(path=p, adv=ADV)
         self.out[name] = r
@@ -214,16 +378,16 @@ def _italic_tan(gs):
     l = gs.get("l")
     if l is None:
         return 0.0
-    a, b = _runs(l.path, 150), _runs(l.path, 450)
+    a, b = _runs(l.path, 250), _runs(l.path, 450)
     if not a or not b:
         return 0.0
-    t = (sum(b[0]) - sum(a[0])) / 2 / 300
+    t = (sum(b[0]) - sum(a[0])) / 2 / 200
     return math.tan(math.radians(-C.ITALIC_ANGLE)) if t > 0.1 else 0.0
 
 
 def target_stem(weight, dyslexic):
-    """Stem the fit restores: config.stem plus S2's unscaled +4*s/side base boost (measured l: 72 Sans, 88 Dys)."""
-    return C.stem(weight, dyslexic) + 8 * (C.DYS_DYNAMICS if dyslexic else C.SANS_DYNAMICS)
+    """Mid-height stem the fit restores."""
+    return C.stem(weight, dyslexic)
 
 
 def monospace(gs, weight, dyslexic):
