@@ -4,9 +4,11 @@ version = "0.1.0"
 description = "Comic Clank font family: Sans (primary), Serif, Mono, Dyslexic"
 requires-python = ">=3.11,<3.14"
 dependencies = [
+    "afdko>=5.0.1",
     "fontmake",
     "pytest>=9.2.0",
     "skia-pathops>=0.9.2",
+    "ttfautohint-py>=0.6.1",
     "ufoLib2",
     "uharfbuzz>=0.57.0",
 ]

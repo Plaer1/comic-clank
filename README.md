@@ -11,7 +11,7 @@ A comic-hand font family:
 - **Comic Clank Slab** (heavy display)
 - **Comic Clank Slab Serif** (heavy display)
 
-Each family has Light, Regular and Bold, upright and italic: 48 fonts, as OTF and TTF. All of them carry the Fira Code glyph set and ligatures; the proportional families get proportional versions.
+Each family has Light, Regular, Medium, SemiBold and Bold, upright and italic: 80 fonts, as hinted OTF and TTF. All of them carry the Fira Code glyph set and ligatures; the proportional families get proportional versions.
 
 Status: pre-release.
 

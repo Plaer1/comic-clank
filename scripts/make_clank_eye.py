@@ -37,8 +37,8 @@ MONO_WIDTH = 580
 
 # Triangle stroke per weight (owner picked the 44 "light line"; other weights follow it),
 # and the eye outline's share of it (lighter, so the eye stays open).
-STROKE = {"Light": (38, 0.9), "Regular": (44, 0.9), "Bold": (58, 0.8)}
-SLAB_STROKE = {"Light": (62, 0.75), "Regular": (72, 0.7), "Bold": (86, 0.6)}  # even stroke, no dynamics
+STROKE = {"Light": (38, 0.9), "Regular": (44, 0.9), "Medium": (49, 0.87), "SemiBold": (53, 0.83), "Bold": (58, 0.8)}
+SLAB_STROKE = {"Light": (62, 0.75), "Regular": (72, 0.7), "Medium": (77, 0.67), "SemiBold": (81, 0.63), "Bold": (86, 0.6)}  # even stroke, no dynamics
 
 
 def stroked(draw, w):

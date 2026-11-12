@@ -9,15 +9,15 @@ def to_ufo(gs, family: str, weight: str, italic: bool) -> ufoLib2.Font:
     fam = C.FAMILIES[family]["name"]
     ufo = ufoLib2.Font()
     i = ufo.info
-    # One family name in every name record, so font menus list Light as a style of the family
-    # and not as a second "<family> Light" family too. Light's nameID 2 is set by hand below:
+    # One family name in every name record, so font menus list Light, Medium and SemiBold as styles of the family
+    # and not as extra "<family> Light" families. nameID 2 of the other weights is set by hand below:
     # ufo2ft only writes the four RIBBI words there.
     style = C.style_name(weight, italic)
     ribbi = ("Bold " if weight == "Bold" else "") + ("Italic" if italic else "") or "Regular"
     i.familyName = i.styleMapFamilyName = fam
     i.styleName = style
     i.styleMapStyleName = ribbi.strip().lower()
-    if weight == "Light":
+    if weight not in ("Regular", "Bold"):
         i.openTypeNameRecords = [dict(nameID=n, platformID=3, encodingID=1, languageID=0x409, string=v)
                                  for n, v in ((2, style), (4, f"{fam} {style}"))]
     i.postscriptFontName = C.file_stem(family, weight, italic)
@@ -26,6 +26,12 @@ def to_ufo(gs, family: str, weight: str, italic: bool) -> ufoLib2.Font:
     i.capHeight = C.CAP
     i.xHeight = C.SLAB["xh"] if C.FAMILIES[family].get("slab") else round(C.xh(C.FAMILIES[family]["dyslexic"]))
     i.ascender, i.descender = C.ASCENT, C.DESCENT
+    # PostScript hint zones (otfautohint needs them): baseline, x-height, cap height, descender.
+    slab = C.FAMILIES[family].get("slab")
+    stem = round(C.SLAB["stem"][weight] if slab else C.stem(weight, C.FAMILIES[family]["dyslexic"]))
+    i.postscriptBlueValues = [-15, 0, i.xHeight, i.xHeight + 20, C.CAP, C.CAP + 15]
+    i.postscriptOtherBlues = [-215, -200]
+    i.postscriptStemSnapV, i.postscriptStemSnapH = [stem], [round(0.9 * stem)]
     i.openTypeHheaAscender, i.openTypeHheaDescender, i.openTypeHheaLineGap = C.ASCENT, C.DESCENT, 0
     i.openTypeOS2TypoAscender, i.openTypeOS2TypoDescender, i.openTypeOS2TypoLineGap = C.ASCENT, C.DESCENT, 0
     i.openTypeOS2WinAscent, i.openTypeOS2WinDescent = C.ASCENT + 100, -C.DESCENT + 100

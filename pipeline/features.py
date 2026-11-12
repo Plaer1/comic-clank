@@ -145,7 +145,7 @@ def calt_sources() -> dict:
 def neue_kerning(weight, italic, names):
     """Neue's .glyphs kerning for this master, in merged names. names: Neue name -> merged name."""
     f = glyphsLib.GSFont(str(NEUE_GLYPHS[italic]))
-    master = C.style_name(weight, italic)  # Neue master names: Light, Regular, Bold, Light Italic, Italic, Bold Italic
+    master = C.style_name(C.NEUE_MASTER[weight], italic)  # Neue master names: Light, Regular, Bold, Light Italic, Italic, Bold Italic
     mid = next(m.id for m in f.masters if m.name == master)
     groups = {}
     for g in f.glyphs:

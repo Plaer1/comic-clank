@@ -255,7 +255,7 @@ CODE = "if (a != b && c >= d) { x => y; i++ -> /* ok */ www :: <!-- |> }"
 SPECIMEN = ["Open Clank!", "The quick brown fox", "jumps over the lazy dog.", "HAMBURGEFONSTIV 0123456789",
             "Žluťoučký kůň? Grüße! ¿Qué, niño?", "“fi” ij; a÷b = 50% & ⅝ @ #1", "Ψυχή Ωμέγα λόγος", "Широкая южная ёлка",
             "if (a != b) { x => y; i++ }"]
-STYLES = [(w, it) for w in ("Light", "Regular", "Bold") for it in (False, True)]
+STYLES = C.STYLES
 
 
 def measure(gs):

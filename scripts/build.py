@@ -21,6 +21,18 @@ UFO_DIR = BUILD / "ufo"
 FONT_DIR = BUILD / "fonts"
 
 
+def hint(otf, ttf):
+    """Hint in place: small text stays crisp where the renderer honours hints.
+    OTF: PostScript stem hints from the UFO's blue zones, then re-subroutinized
+    (otfautohint expands subroutines). TTF: ttfautohint."""
+    quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.check_call(["otfautohint", str(otf)], **quiet)
+    subprocess.check_call(["cffsubr", "-i", str(otf)], **quiet)
+    tmp = ttf.with_suffix(".hinted.ttf")
+    subprocess.check_call([sys.executable, "-m", "ttfautohint", "--no-info", str(ttf), str(tmp)], **quiet)
+    tmp.replace(ttf)
+
+
 def build_style(args):
     families, weight, italic, ufo_only = args
     done = []
@@ -37,6 +49,7 @@ def build_style(args):
                  "--overlaps-backend", "pathops",  # outlines are already unioned; pathops is much faster
                  "--output-dir", str(FONT_DIR / fam)],
                 stdout=subprocess.DEVNULL)
+            hint(FONT_DIR / fam / f"{stem}.otf", FONT_DIR / fam / f"{stem}.ttf")
         done.append(stem)
     return done
 

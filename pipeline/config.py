@@ -4,6 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 UPSTREAM = ROOT / "sources" / "upstream"
 NEUE_DIR = UPSTREAM / "comic-neue"
+NEUE_DERIVED = ROOT / "sources" / "derived" / "comic-neue"  # Medium/SemiBold: scripts/make_neue_weights.py
 FIRA_VF = UPSTREAM / "fira-code" / "FiraCode-VF.ttf"
 OD_DIR = UPSTREAM / "opendyslexic"
 OVERRIDES = ROOT / "sources" / "overrides"  # hand-fixed glyphs, per family/style (optional)
@@ -21,8 +22,11 @@ FIRA_SCALE = 0.5  # Fira UPM 2000 -> 1000
 ITALIC_ANGLE = -12.0  # Neue's italic angle; Fira-derived glyphs are slanted to match
 MONO_ADV = 600
 
-# Measured Neue `l` stems per weight (S1 audit).
-NEUE_STEM = {"Light": 43, "Regular": 63, "Bold": 96}
+# Measured Neue `l` stems per weight (S1 audit). Medium and SemiBold are instances of Neue's
+# own masters at wght 500 and 600 (scripts/make_neue_weights.py).
+NEUE_STEM = {"Light": 43, "Regular": 63, "Medium": 74, "SemiBold": 85, "Bold": 96}
+# Neue master whose kerning a weight uses (Neue has three).
+NEUE_MASTER = {"Light": "Light", "Regular": "Regular", "Medium": "Regular", "SemiBold": "Bold", "Bold": "Bold"}
 
 # Owner-approved look (mockup): Sans Regular = Neue + 3.5/side + 25% dyslexic dynamics.
 # Other weights keep the same ratio to their Neue stem.
@@ -38,6 +42,8 @@ WEIGHTS = {
     # name: (OS/2 usWeightClass)
     "Light": 300,
     "Regular": 400,
+    "Medium": 500,
+    "SemiBold": 600,
     "Bold": 700,
 }
 STYLES = [(w, it) for w in WEIGHTS for it in (False, True)]
@@ -72,7 +78,7 @@ FAMILIES = {
 
 # Owner-approved Slab look (sleek demo S4): Bold core at dynamics 0, x-height 530,
 # width 102%, embolden to stem, tighten per side. Weight stems are a parent default.
-SLAB = dict(xh=530, width=1.02, tighten=12, stem={"Light": 125, "Regular": 150, "Bold": 180})
+SLAB = dict(xh=530, width=1.02, tighten=12, stem={"Light": 125, "Regular": 150, "Medium": 160, "SemiBold": 170, "Bold": 180})
 
 
 # Dyslexic (owner, 2026-11-10): keep the heavy bottoms and give the top half the same

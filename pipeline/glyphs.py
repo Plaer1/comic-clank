@@ -82,6 +82,16 @@ def _load(font: TTFont, origin: str, k: float = 1.0) -> GlyphSet:
 
 @lru_cache(maxsize=None)
 def neue(weight: str, italic: bool) -> GlyphSet:
+    if weight in ("Medium", "SemiBold"):  # instanced from Neue's sources: scripts/make_neue_weights.py
+        gs = _load(TTFont(C.NEUE_DERIVED / f"ComicNeue-{weight}{'Italic' if italic else ''}.ttf"), "neue")
+        ref = neue("Regular", italic)
+        # the italic source calls the release's uni021B (t-comma) uni0163
+        for old, new in (("uni0163", "uni021B"),):
+            if old in gs and old not in ref and new not in gs:
+                gs[new] = gs.pop(old).with_(name=new)
+        assert set(gs) == set(ref), sorted(set(gs) ^ set(ref))
+        gs.order = list(ref.order)  # release glyph order, so every weight builds the same way
+        return gs
     style = {"Light": "Light", "Regular": "", "Bold": "Bold"}[weight] + ("Italic" if italic else "")
     return _load(TTFont(C.NEUE_DIR / f"ComicNeue-{style or 'Regular'}.otf"), "neue")
 
