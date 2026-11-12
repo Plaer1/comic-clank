@@ -9,15 +9,17 @@ def to_ufo(gs, family: str, weight: str, italic: bool) -> ufoLib2.Font:
     fam = C.FAMILIES[family]["name"]
     ufo = ufoLib2.Font()
     i = ufo.info
-    # RIBBI linking: Regular/Bold (+Italic) share the family; Light is its own legacy family.
-    legacy_family = fam if weight in ("Regular", "Bold") else f"{fam} {weight}"
-    legacy_style = ("Bold " if weight == "Bold" else "") + ("Italic" if italic else "") or "Regular"
-    i.familyName = legacy_family
-    i.styleName = legacy_style.strip()
-    i.styleMapFamilyName = legacy_family
-    i.styleMapStyleName = legacy_style.strip().lower()
-    i.openTypeNamePreferredFamilyName = fam
-    i.openTypeNamePreferredSubfamilyName = C.style_name(weight, italic)
+    # One family name in every name record, so font menus list Light as a style of the family
+    # and not as a second "<family> Light" family too. Light's nameID 2 is set by hand below:
+    # ufo2ft only writes the four RIBBI words there.
+    style = C.style_name(weight, italic)
+    ribbi = ("Bold " if weight == "Bold" else "") + ("Italic" if italic else "") or "Regular"
+    i.familyName = i.styleMapFamilyName = fam
+    i.styleName = style
+    i.styleMapStyleName = ribbi.strip().lower()
+    if weight == "Light":
+        i.openTypeNameRecords = [dict(nameID=n, platformID=3, encodingID=1, languageID=0x409, string=v)
+                                 for n, v in ((2, style), (4, f"{fam} {style}"))]
     i.postscriptFontName = C.file_stem(family, weight, italic)
     i.versionMajor, i.versionMinor = C.VERSION
     i.unitsPerEm = C.UPM

@@ -2,7 +2,7 @@ FONTLOG for Comic Clank
 =======================
 
 Comic Clank is a comic-hand type family: Comic Clank (sans, primary), Comic Clank
-Serif, Comic Clank Mono, Comic Clank Dyslexic, Comic Clank Dyslexic Mono, Comic Clank Slab
+Serif, Comic Clank Mono, Comic Clank Serif Mono, Comic Clank Dyslexic, Comic Clank Dyslexic Mono, Comic Clank Slab
 and Comic Clank Slab Serif, each
 in Light, Regular and Bold with italics.
 

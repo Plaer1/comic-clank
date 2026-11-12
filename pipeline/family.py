@@ -50,9 +50,14 @@ def build(family: str, weight: str, is_italic: bool) -> GlyphSet:
     gs = _base(weight, is_italic, f["dyslexic"])
     if f["dyslexic"]:
         gs = dyslexic.dyslexify(gs, weight, is_italic)
-    gs = mono.monospace(gs, weight, f["dyslexic"]) if f["mono"] else proportional.proportionalize(gs, family)
-    if f["serif"]:
-        gs = serif.serifize(gs, weight, is_italic)
+    if f["mono"]:
+        if f["serif"]:  # slabs first, so the cell fit condenses them with the letter: every advance stays 600
+            gs = serif.serifize(gs, weight, is_italic)
+        gs = mono.monospace(gs, weight, f["dyslexic"])
+    else:
+        gs = proportional.proportionalize(gs, family)
+        if f["serif"]:
+            gs = serif.serifize(gs, weight, is_italic)
     gs = eye.add_eye(gs, family, weight)
     gs = features.features_for(gs, family, weight, is_italic)
     gs.fea += eye.fea(gs)
