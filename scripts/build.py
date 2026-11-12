@@ -6,6 +6,7 @@
 """
 import argparse
 import os
+import re
 import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -26,7 +27,16 @@ def hint(otf, ttf):
     OTF: PostScript stem hints from the UFO's blue zones, then re-subroutinized
     (otfautohint expands subroutines). TTF: ttfautohint."""
     quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.check_call(["otfautohint", str(otf)], **quiet)
+    skip = []  # otfautohint 3.0 asserts on a few glyphs (afdko bug): leave those unhinted
+    while True:
+        r = subprocess.run(["otfautohint", "-v", "-p", "1", *(["-x", ",".join(skip)] if skip else []), str(otf)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        bad = set(re.findall(r"\((\S+)\) - ERROR", r.stderr)) - set(skip)
+        if r.returncode == 0:
+            break
+        if not bad or len(skip) > 40:
+            raise RuntimeError(f"otfautohint failed on {otf.name}: {r.stderr[-400:]}")
+        skip += sorted(bad)
     subprocess.check_call(["cffsubr", "-i", str(otf)], **quiet)
     tmp = ttf.with_suffix(".hinted.ttf")
     subprocess.check_call([sys.executable, "-m", "ttfautohint", "--no-info", str(ttf), str(tmp)], **quiet)
@@ -34,10 +44,16 @@ def hint(otf, ttf):
 
 
 def build_style(args):
-    families, weight, italic, ufo_only = args
+    families, weight, italic, ufo_only, resume = args
     done = []
     for fam in families:
         stem = C.file_stem(fam, weight, italic)
+        otf, ttf = FONT_DIR / fam / f"{stem}.otf", FONT_DIR / fam / f"{stem}.ttf"
+        if resume and otf.exists() and ttf.exists():  # hinting is the last step: fpgm marks a finished font
+            if b"fpgm" not in ttf.read_bytes()[:4096]:
+                hint(otf, ttf)
+            done.append(stem)
+            continue
         # polish last and only here: it is slow, and stage tests don't need it
         gs = polish.polish(family.build(fam, weight, italic), jobs=2)
         ufo = assemble.to_ufo(gs, fam, weight, italic)
@@ -49,7 +65,7 @@ def build_style(args):
                  "--overlaps-backend", "pathops",  # outlines are already unioned; pathops is much faster
                  "--output-dir", str(FONT_DIR / fam)],
                 stdout=subprocess.DEVNULL)
-            hint(FONT_DIR / fam / f"{stem}.otf", FONT_DIR / fam / f"{stem}.ttf")
+            hint(otf, ttf)
         done.append(stem)
     return done
 
@@ -61,6 +77,7 @@ def main():
     ap.add_argument("--upright", action="store_true")
     ap.add_argument("--italic", action="store_true")
     ap.add_argument("--ufo-only", action="store_true")
+    ap.add_argument("--resume", action="store_true", help="keep fonts that are already built and hinted")
     ap.add_argument("-j", "--jobs", type=int, default=6)
     a = ap.parse_args()
     fams = a.family or list(C.FAMILIES)
@@ -68,7 +85,7 @@ def main():
               if (not a.weight or w in a.weight)
               and not (a.upright and it) and not (a.italic and not it)]
     UFO_DIR.mkdir(parents=True, exist_ok=True)
-    jobs = [(fams, w, it, a.ufo_only) for w, it in styles]  # one process per style: shares base cache
+    jobs = [(fams, w, it, a.ufo_only, a.resume) for w, it in styles]  # one process per style: shares base cache
     with ProcessPoolExecutor(max_workers=a.jobs) as ex:
         for done in ex.map(build_style, jobs):
             print("built", *done)
