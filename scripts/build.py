@@ -31,7 +31,7 @@ def hint(otf, ttf):
     while True:
         r = subprocess.run(["otfautohint", "-v", "-p", "1", *(["-x", ",".join(skip)] if skip else []), str(otf)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        bad = set(re.findall(r"\((\S+)\) - ERROR", r.stderr)) - set(skip)
+        bad = set(re.findall(r"\((\S+)\) [-|] ERROR", r.stderr)) - set(skip)
         if r.returncode == 0:
             break
         if not bad or len(skip) > 40:
