@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # no package config; same as scripts/build.py
 
-from pipeline import comicify as K, config as C, geom, glyphs
+from pipeline import comicify as K, config as C, geom, glyphs, topology
 
 
 @pytest.fixture(scope="module")
@@ -247,3 +247,39 @@ def test_equal_family_keeps_its_gap(s):
     for n in ("equal_equal_equal.liga", gs.by_unicode()[0x2261]):   # three bars: ===, ≡
         b = bars(n, sum(gs[n].bounds[0::2]) / 2)
         assert len(b) == 6 and min(b[2] - b[1], b[4] - b[3]) >= 0.45 * (b[1] - b[0]), (n, b)
+
+
+# ---------- QA round: outline topology ----------
+
+def test_holes_counts_enclosed_white():
+    ring = geom.difference(geom.rect(0, 0, 300, 300), geom.rect(100, 100, 200, 200))
+    two = geom.union(ring, geom.rect(400, 0, 500, 100))
+    assert K._holes(geom.rect(0, 0, 100, 100)) == 0 and K._holes(ring) == 1 and K._holes(two) == 1
+
+
+def test_thinning_keeps_crossings_and_hairlines():
+    cross = geom.Path()                      # a stem and a bar drawn as overlapping contours (Fira's Ħ, Ц)
+    for r in (geom.rect(100, 0, 160, 600), geom.rect(0, 300, 260, 350)):
+        r.draw(cross.getPen())
+    q, d = K._offset(cross, -6)
+    assert d == -6 and K._topo(q, K.HOLE_MIN) == 1
+    assert K._area(q) == pytest.approx(48 * 588 + 248 * 38 - 48 * 38, rel=0.01)   # no notches at the join
+    hair = geom.union(geom.union(geom.rect(0, 0, 60, 300), geom.rect(50, 100, 310, 108)),
+                      geom.rect(300, 0, 360, 300))                                # 8-unit join: -6 would cut it
+    q, d = K._offset(hair, -6)
+    assert d == -3 and K._topo(q, K.HOLE_MIN) == 1
+
+
+# Holes the Fira source itself has at this weight (the reference is Fira wght 400): not made by the stage.
+SOURCE_HOLES = {"Light": set(), "Bold": {"uni22AE"}}
+
+
+@pytest.mark.parametrize("weight", ["Light", "Bold"])
+def test_topology_of_fira_only_glyphs(weight):
+    """Characters only Fira has keep their pieces and counters (topology.defects). Light used to
+    break ~160 letters apart at stroke crossings; every weight grew pockets between accents."""
+    gs = K.fira_glyphs(weight, C.SANS_DYNAMICS)
+    neue = set(glyphs.neue(weight, False).by_unicode())   # those are replaced by the Latin core later
+    d = {k: [n for n in v if not set(gs[n].unicodes) & neue] for k, v in topology.defects(gs).items()}
+    assert not d["FILLED COUNTER"] and not d["BROKE APART"], d
+    assert set(d["NEW HOLE"]) <= SOURCE_HOLES[weight], d["NEW HOLE"]

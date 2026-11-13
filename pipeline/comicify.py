@@ -333,6 +333,24 @@ def _lift_maps(s, d):
             "lower": _pwl([(0, d), (FIRA_XH, xh - d), (FIRA_ASC, NEUE_ASC + xh - C.XH - d)])}
 
 
+def _offset(p, d):
+    """geom.offset -> (path, d applied). Thinning (d < 0, Light) works on the merged outline:
+    Fira draws a bar and its stem as overlapping contours, and thin() strokes every contour,
+    so the edges buried inside a join were cut out too (white notches round each crossing;
+    the letter fell apart). Strokes much thinner than the stem (a hairline join, the small
+    letters of control pictures) cannot give up the full amount: the thinning is halved, then
+    dropped, while it would break a piece off, change the holes or eat over 40% of the ink."""
+    if d >= 0:
+        return offset(p, d), d
+    base = clean(p)
+    t0, a0 = (_topo(base, HOLE_MIN), _holes(base)), _area(base)
+    for dd in (d, d / 2):
+        q = thin(base, -dd)
+        if (_topo(q, HOLE_MIN), _holes(q)) == t0 and _area(q) >= 0.6 * a0:
+            return q, dd
+    return p, 0.0
+
+
 def _vsweep(p, d):
     """Grow ink up and down by d (sideways not at all): thickens bars, leaves stems alone."""
     for t in (-1.0, 1.0):
@@ -494,6 +512,20 @@ def _topo(p, tiny):
     return sum(1 for c in p.contours if abs(c.area) > tiny)
 
 
+HOLE_MIN = 20.0  # units^2; the topology audit counts holes from 30 up
+
+
+def _holes(p):
+    """Enclosed holes of an overlap-free path. The strip scan in pockets() cannot see a hole
+    that growth makes by joining two pieces round a white patch (accent to accent, ⊠'s cross
+    to its box), and the contour count stays the same there: 2 outers -> 1 outer + 1 hole."""
+    cs = list(p.contours)
+    if not cs:
+        return 0
+    outer = max(cs, key=lambda c: abs(c.area)).clockwise
+    return sum(c.clockwise != outer and abs(c.area) >= HOLE_MIN for c in cs)
+
+
 def _morph(p, r, grow_first):
     """Close (grow_first) or open by r. Ink-adding steps are area-guarded; a close
     that comes out smaller than its input is treated as a skia failure (None)."""
@@ -522,7 +554,9 @@ def round_safe(p, r, g0=((), ()), r_min=4.0, min_w=0.0):
     if r <= 0 or is_empty(p):
         return p
     base = clean(p)
-    n0 = _topo(base, 0.25 * r * r)
+    # h0, p0: holes and pieces counted from HOLE_MIN up. `tiny` forgives a lost sliver, but an
+    # open that cuts a terminal's tip off (Bold c) leaves a speck below `tiny`: a new piece
+    n0, h0, p0 = _topo(base, 0.25 * r * r), _holes(base), _topo(base, HOLE_MIN)
     gv = pockets(base, horiz=False)  # white between bars (=, E): a close must not fill it either
     for grow_first in (False, True):
         rr, a0 = r, _area(base)
@@ -531,7 +565,7 @@ def round_safe(p, r, g0=((), ()), r_min=4.0, min_w=0.0):
             a1 = _area(q) if q is not None else 0.0
             # an open can only remove ink: a result with more ink is a skia misfire (it once
             # filled Bold Ю's notch with a wedge), so the open has an area ceiling too
-            if (q is not None and _topo(q, 0.25 * r * r) == n0
+            if (q is not None and _topo(q, 0.25 * r * r) == n0 and _holes(q) == h0 and _topo(q, HOLE_MIN) <= p0
                     and 0.95 * a0 <= a1 <= (1.12 if grow_first else 1.002) * a0
                     and abs(abs(q.area) - a1) <= 0.01 * a1 and _keeps_gaps(q, g0, need=0.5, min_w=min_w)
                     and (not grow_first or _keeps_gaps(q, gv, horiz=False, need=0.5, min_w=min_w))):
@@ -678,16 +712,17 @@ def fira_glyphs(weight, s, target_stem=None):
                 for d_up in (lift, lift / 2):   # thicker bars, unless that closes e's eye or a gap between bars
                     f = _lift_maps(s, d_up)[kind]
                     t = remap(raw, lambda x, y: (x, f(y)))
-                    t = offset(t, delta) if abs(delta) >= 0.75 else t
+                    t, dl = _offset(t, delta) if abs(delta) >= 0.75 else (t, 0.0)
                     # the sweep also undoes the height the stem offset took (Light) or added
-                    t2 = _grow(_vsweep, t, max(0.0, d_up - delta))
-                    if t2 is not t and _keeps_gaps(t2, pockets(t, horiz=False), horiz=False):
+                    t2 = _grow(_vsweep, t, max(0.0, d_up - dl))
+                    if (t2 is not t and _keeps_gaps(t2, pockets(t, horiz=False), horiz=False)
+                            and _holes(clean(t2)) == _holes(clean(t))):
                         q = t2
                         break
                 if q is None:
                     f = maps[kind]
                     q = remap(raw, lambda x, y: (x, f(y)))
-                    q = offset(q, delta) if abs(delta) >= 0.75 else q
+                    q = _offset(q, delta)[0] if abs(delta) >= 0.75 else q
                 acc = q if acc is None else _grow(union, acc, q)
                 continue
             else:
@@ -697,7 +732,7 @@ def fira_glyphs(weight, s, target_stem=None):
             if mine:
                 q = _extrude(q, mine)
             if abs(d) >= 0.75:
-                q = offset(q, d)
+                q = _offset(q, d)[0]
             if up >= 0.75:
                 q = _grow(_vsweep, q, up)
             acc = q if acc is None else _grow(union, acc, q)
@@ -709,7 +744,7 @@ def fira_glyphs(weight, s, target_stem=None):
                 box["lbrt".index(side)] = v
             box = rect(*box)
         pre_area[n] = _area(intersect(p, box) if box else p)
-        g0 = pockets(p)
+        g0, h0 = pockets(p), _holes(clean(p))
         if "vtile" not in kinds and s > 0:  # s <= 0 is the flat Slab base: no bottom growth, no flare
             flare = not edges and _flare_ok(n, g, src, c)
             for m in (1.0, 0.5, 0.25):      # damp the sideways growth where it would fill a gap (Bold ю)
@@ -720,7 +755,7 @@ def fira_glyphs(weight, s, target_stem=None):
                     q = _grow(cone, q, xh, C.BASE["cone"] * k_w * m, C.BASE["cone_top"])
                 if flare:
                     q = _grow(top_flare, q, C.top_s(s), xh, k_w * m, eff)
-                if _keeps_gaps(q, g0, need=0.75, min_w=POCKET_MIN * eff):
+                if _keeps_gaps(q, g0, need=0.75, min_w=POCKET_MIN * eff) and _holes(clean(q)) == h0:
                     p = q
                     DAMPED[m] += 1
                     break
