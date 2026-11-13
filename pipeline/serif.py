@@ -11,7 +11,7 @@ calt glyphs that stand for a widened letter (spacers, .liga, .salt) follow its a
 import unicodedata
 
 from . import config as C, features
-from .geom import bounds, intersect, is_empty, rect, shear, translate, union
+from .geom import Path, bounds, difference, embolden, intersect, is_empty, rect, shear, translate, union
 
 SCRIPTS = ("LATIN", "GREEK", "CYRILLIC")
 SKIP_SFX = {"spacer", "sups", "subs", "sinf", "numr", "dnom", "ordn", "multiply"}  # x.multiply is a math sign
@@ -57,6 +57,12 @@ def letters(gs):
     return out
 
 
+def _filled(c):
+    q = Path()
+    q.addPath(c)
+    return q
+
+
 def _runs(p, y0, y1, x0=-1000, x1=3000):
     return sorted((c.bounds[0], c.bounds[2]) for c in intersect(p, rect(x0, y0, x1, y1)).contours)
 
@@ -96,7 +102,10 @@ def _end(p, x0, x1, yp, past, sgn):
 
 
 class Slabber:
-    def __init__(self, gs, weight):
+    def __init__(self, gs, weight, gap=None):
+        """gap: white kept between a slab and the next stem's slab or other ink of the glyph
+        (default 0.3 stem; none on the flat base); the overhang is shortened, down to none.
+        The Slab families pass what their later embolden needs to leave them apart."""
         mid, end = _widths(gs)
         self.flat = end < 1.1 * mid            # Slab families: monoline base, slabs as approved
         S = self.S = C.stem(weight, flat=self.flat)
@@ -104,6 +113,7 @@ class Slabber:
         self.h, self.ext, self.r = 0.72 * S, 0.6 * S, 0.45 * 0.72 * S
         # A slab always clears the widened end by `lip`; diagonals lose the cone from their overhang.
         self.lip = 0.3 * S
+        self.gap = gap if gap is not None else None if self.flat else 0.3 * S
         self.dext = max(self.lip, self.ext - (self.E - S) / 2)
         top = lambda n, d: bounds(gs[n].path)[3] if n in gs else d
         bot = lambda n, d: bounds(gs[n].path)[1] if n in gs else d
@@ -179,14 +189,23 @@ class Slabber:
                 dup = any(abs(r[1] - u[1]) < 3 and min(r[6], u[6]) - max(r[5], u[5]) > 0.5 * S for u in uniq)
             if not dup:
                 uniq.append(list(r))
-        if not self.flat:  # neighbouring stems of one glyph: shorten the inner overhangs to leave a gap
+        if self.gap is not None:  # neighbouring stems of one glyph: shorten the inner overhangs to leave a gap
             uniq.sort(key=lambda r: r[5])
             for i, a in enumerate(uniq):
                 for b in uniq[i + 1:]:
-                    if abs(a[1] - b[1]) < self.h and a[2] > b[0] - 0.3 * S and a[6] <= b[5]:
+                    if abs(a[1] - b[1]) < self.h and a[2] > b[0] - self.gap and a[6] <= b[5]:
                         m = (a[6] + b[5]) / 2
-                        a[2] = min(a[2], max(a[6], m - 0.15 * S))
-                        b[0] = max(b[0], min(b[5], m + 0.15 * S))
+                        a[2] = min(a[2], max(a[6], m - self.gap / 2))
+                        b[0] = max(b[0], min(b[5], m + self.gap / 2))
+            for r in uniq:  # and short of any other ink at the slab's height (w's apex, a diagonal, a bowl)
+                cx = (r[5] + r[6]) / 2
+                for a, b in _runs(p, r[1] + 2, r[3] - 2):
+                    if a <= cx <= b:
+                        continue  # the stem itself, and whatever joins it there
+                    if a + b > 2 * cx:
+                        r[2] = min(r[2], max(r[6], a - self.gap))
+                    else:
+                        r[0] = max(r[0], min(r[5], b + self.gap))
         return [tuple(r[:5]) for r in uniq]
 
     def _stem(self, p, x0, x1, yp, past, sgn, L):
@@ -258,16 +277,26 @@ class Slabber:
     def apply(self, p, flagged):
         """-> (slabbed path, [(slab path, diagonal?)])."""
         slabs = []
+        ps = [(c, c.bounds) for c in p.contours] if len(list(p.contours)) > 1 else []
         for x0, y0, x1, y1, d in self.ends(p, flagged):
             r = rect(x0, y0, x1, y1, self.r)
+            # Stay clear of the glyph's other pieces (the iota under a Bold Omega's feet): the slab
+            # belongs to the piece it covers most of.
+            g = self.lip
+            close = [c for c, b in ps if b[0] < x1 + g and b[2] > x0 - g and b[1] < y1 + g and b[3] > y0 - g]
+            if len(close) > 1:
+                host = max(close, key=lambda c: abs(intersect(_filled(c), r).area))
+                for c in close:
+                    if c is not host and c.clockwise == host.clockwise:  # an outer contour, not a counter
+                        r = difference(r, embolden(_filled(c), g))
             p = union(p, r)
             slabs.append((r, d))
         return p, slabs
 
 
-def serifize(gs, weight, italic, report=None):
-    """report: optional dict, filled with {glyph: slab count} for letters."""
-    sl = Slabber(_upright(gs, italic) if italic else gs, weight)
+def serifize(gs, weight, italic, report=None, gap=None):
+    """report: optional dict, filled with {glyph: slab count} for letters. gap: see Slabber."""
+    sl = Slabber(_upright(gs, italic) if italic else gs, weight, gap)
     sb = 0.35 * sl.S
     out = gs.mapped(lambda g: g)
     grow = {}  # name -> (left, right) advance growth

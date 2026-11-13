@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # no package config; same as scripts/build.py
 
-from pipeline import config as C, eye, family, features, proportional, serif
+from pipeline import config as C, eye, family, features, proportional, serif, topology
 from pipeline.geom import bounds, intersect, is_empty, translate
 from pipeline.proof import names_for_text
 
@@ -112,3 +112,11 @@ def test_greek_lowercase_stays_sans():
     assert names and all(srf[n].adv == sans[n].adv and bounds(srf[n].path) == bounds(sans[n].path) for n in names)
     assert all(slabs(sans, "Regular", False, "ΓΠΗΜΝ").values())  # Greek capitals keep slabs
     assert all(slabs(sans, "Regular", False, "пнишр").values())  # Cyrillic lowercase keeps slabs
+
+
+def test_no_topology_defects_added():
+    """Slabs add no pocket, fill no counter and break no letter (Serif Bold)."""
+    sans, ser = pair("Bold", False)
+    was, now = topology.defects(sans), topology.defects(ser)
+    added = {k: sorted(set(now[k]) - set(was[k])) for k in topology.KINDS[:3]}
+    assert not any(added.values()), added

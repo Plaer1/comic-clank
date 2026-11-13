@@ -33,13 +33,15 @@ import unicodedata
 
 import pathops
 
-from . import comicify, config as C, italic as I, proportional, sans, serif
-from .geom import Path, bounds, clean, difference, embolden, intersect, is_empty, rect, remap, translate, union
+from . import comicify, config as C, italic as I, proportional, sans, serif, topology
+from .geom import Path, bounds, clean, difference, embolden, intersect, is_empty, rect, remap, thin, translate, union
 
 BOLD_STEM = C.stem("Bold", flat=True)  # 106.7: the flat Bold core's stem
 PLATEAU = 0.3  # half-width of a ligature cell's plain-glyph plateau, as a share of the cell
 GAP = 28       # white kept between separate pieces of a glyph (or their own gap, if smaller)
 STEPS = 4      # grow-apart resolution
+LEVEL = GAP / 4  # _reopen resolution: a reopened throat is GAP to GAP + 2 LEVEL wide
+CAPS = (sans.HOLE_CAP, 8, 4, 0)  # growth allowed into a narrow gap or counter: the first that keeps it open
 MERGED = []    # glyphs whose grow-apart failed (plain embolden used; pieces may touch)
 UNGROWN = []   # glyphs the guard kept un-emboldened
 _LINE = comicify._line_map()
@@ -78,6 +80,16 @@ def _try(fn, a0):
     return q if a >= 0.99 * a0 and abs(q.area) <= 1.01 * a else None
 
 
+def _narrow(p, r):
+    """White of p narrower than 2r (morphological closing less p): throats, slits, notches."""
+    return difference(thin(embolden(p, r), r), p)
+
+
+def _solid(p):
+    """p without the specks and hairlines skia leaves behind."""
+    return _join([c for c in proportional.pieces(p) if abs(c.area) >= topology.DUST])
+
+
 def _apart(ps, d, a):
     """Grow pieces in steps, each stopping GAP short of the others (or at its own outline).
     A piece whose step comes back damaged (skia) sits that step out."""
@@ -91,9 +103,9 @@ def _apart(ps, d, a):
     return clean(_join(ps))
 
 
-def _embolden(p, d, a, name):
+def _bold(p, d, a, name):
     """Embolden d (vertically d * a); dots, accents and other separate pieces never merge.
-    Growth into closed counters is capped at sans.HOLE_CAP. Each step falls back when skia fails."""
+    Each step falls back when skia fails; None if nothing sound came out."""
     a0, bold, ps = sans.ink(p), None, proportional.pieces(p)
     if len(ps) > 1:
         wide = _try(lambda: _grow(p, d + GAP / 2, a), a0)
@@ -101,12 +113,79 @@ def _embolden(p, d, a, name):
             bold = _try(lambda: _apart(ps, d, a), a0)
             if bold is None:
                 MERGED.append(name)  # plain embolden instead: pieces may touch
-    if bold is None:
-        bold = _try(lambda: _grow(p, d, a), a0)
+    return bold if bold is not None else _try(lambda: _grow(p, d, a), a0)
+
+
+def _holes(p):
+    """Closed counters of p, one filled path each (specks the topology check ignores are skipped)."""
+    return [h for h in proportional.pieces(sans.counters(p)) if abs(h.area) >= topology.DUST]
+
+
+def _cut_back(p, zone, d, a, ends):
+    """p less the ink that would leave under GAP of the zone's white after an embolden by d.
+    White of width u is taken c in from each side, for the first level c that leaves under
+    GAP + 2 LEVEL of it; that core, grown by d, is what comes off. Below GAP the core is the
+    white itself, grown further. ends: the core keeps the throat's open ends (reaches further
+    out of a short throat, at the price of a lumpier cut)."""
+    cut, c = Path(), -GAP / 2
+    while c < d:
+        mid = _solid(intersect(_narrow(p, c + GAP / 2 + LEVEL), zone))
+        if c > 0 and not is_empty(mid):
+            mid = _solid(difference(mid, embolden(p, c))) if ends else thin(mid, c)
+        cut = cut if is_empty(mid) else union(cut, _grow(mid, d - min(c, 0), a))
+        c += LEVEL
+    if is_empty(cut):
+        return p
+    q = difference(p, cut)
+    # the levels meet in cusps that leave nubs on the cut edge: take off what an opening removes there
+    nubs = intersect(difference(q, embolden(thin(q, 2 * LEVEL), 2 * LEVEL)), embolden(cut, 2 * LEVEL))
+    return q if is_empty(nubs) else difference(q, nubs)
+
+
+def _reopen(bold, p, d, a, name):
+    """Undo white the embolden closed off: s's terminal reaching the spine, the spiral of @, a
+    slab reaching a diagonal. The ink facing the narrow white around each new pocket is cut
+    back first (_cut_back), so the embolden, still one even offset, leaves GAP there.
+    Counters that filled get smaller caps."""
+    old = sans.counters(p)
+    pockets = lambda q: [h for h in _holes(q) if is_empty(old) or is_empty(intersect(h, old))]
+    new = pockets(bold)
+    if new:
+        near = embolden(_join(new), d)  # reaches the ink all round each pocket
+        zone = _join([w for w in proportional.pieces(_narrow(p, d + GAP)) if abs(w.area) >= topology.DUST
+                      and not is_empty(intersect(w, near))])
+        # skia is touchy here: each way is tried again on a slightly shifted glyph. Last, the cut
+        # is made as deep vertically as sideways (a = 1), which opens a throat's ends wider.
+        tries = ((False, 0, a), (True, 0, a), (False, 0.37, a), (True, 0.37, a), (True, 0, 1))
+        for ends, dx, ca in tries if not is_empty(zone) else ():
+            src, z = (translate(p, dx, dx), translate(zone, dx, dx)) if dx else (p, zone)
+            cut = _try(lambda: _cut_back(src, z, d, ca, ends), 0.7 * sans.ink(p))
+            if cut is None or len(proportional.pieces(cut)) != len(proportional.pieces(p)):
+                continue
+            q = _bold(cut, d, a, name)
+            q = translate(q, -dx, -dx) if dx and q is not None else q
+            if q is not None and len(pockets(q)) < len(new) and len(proportional.pieces(q)) == len(proportional.pieces(bold)):
+                bold, new = q, pockets(q)
+                if not new:
+                    break
+    n = len(_holes(p))
+    for c in CAPS:
+        q = bold if is_empty(old) or d <= c else difference(bold, thin(old, c) if c else old)
+        if len(_holes(q)) >= n:
+            return q
+    return q
+
+
+def _embolden(p, d, a, name):
+    """_bold, with no pocket or slit added and no counter filled (_reopen). Growth into closed
+    counters is capped at sans.HOLE_CAP."""
+    bold = _bold(p, d, a, name)
     if bold is None:
         return Path()  # unsound: grow_guarded retries, then keeps the input and counts it
-    capped = _try(lambda: sans.keep_counters(bold, p, d), a0)
-    return bold if capped is None else capped
+    a0 = sans.ink(p)
+    fixed = _try(lambda: _reopen(bold, p, d, a, name), a0)
+    # a reopening that cut too much of the glyph away would fail the guard and leave it un-emboldened
+    return fixed if fixed is not None and (fixed is bold or sans._sound(fixed, p, a0)) else bold
 
 
 def _guarded(p, d, a, name):
@@ -242,7 +321,8 @@ def transform(gs, weight, italic):
 def slabify(gs, family, weight, italic):
     gs = proportional.proportionalize(gs, "Sans")
     if family == "SlabSerif":
-        gs = serif.serifize(gs, "Bold", italic)
+        # slabs of neighbouring stems (h m K k w) stop short, so the embolden leaves GAP between them
+        gs = serif.serifize(gs, "Bold", italic, gap=2 * params(weight)[1] + GAP)
     return transform(gs, weight, italic)
 
 

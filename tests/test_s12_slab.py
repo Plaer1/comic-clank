@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from pipeline import config as C, family, features, italic as I, proportional as P, sans, serif, slab  # noqa: E402
+from pipeline import config as C, family, features, italic as I, proportional as P, sans, serif, slab, topology  # noqa: E402
 from pipeline.geom import remap  # noqa: E402
 from test_s4_proportional import lands  # noqa: E402
 
@@ -134,3 +134,14 @@ def test_italic_slant_kept():
     gs = bare("Slab", "Regular", True)
     for ch in "lH":
         assert abs(I.slant_deg(g_of(gs, ch).path) + C.ITALIC_ANGLE) < 1.0, ch
+
+
+def test_no_topology_defects_added():
+    """Slab Serif Bold: slabs and the heavy transform fill no counter and break no letter; the
+    pockets they still add are a few rare glyphs, none in ASCII (K h k m s w @ had them)."""
+    was, now = topology.defects(base()), topology.defects(bare("SlabSerif", "Bold"))
+    added = {k: set(now[k]) - set(was[k]) for k in topology.KINDS[:3]}
+    assert not added["FILLED COUNTER"], added
+    assert added["BROKE APART"] <= {"uni1FBE"}, added  # from proportionalize, not this stage
+    ascii_names = {n for n, g in base().items() if any(u < 0x80 for u in g.unicodes)} | {"germandbls", "section"}
+    assert not added["NEW HOLE"] & ascii_names and len(added["NEW HOLE"]) <= 12, added
