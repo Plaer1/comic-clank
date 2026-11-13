@@ -286,10 +286,14 @@ class _Fitter:
         out): those are fitted like any other letter. Symbols may spill by design (box drawing)."""
         if g.origin != "fira" or g.adv != ADV:
             return False
-        if not any(unicodedata.category(chr(u))[0] == "L" for u in g.unicodes) or is_empty(g.path):
+        if not any(unicodedata.category(chr(u))[0] == "L" or unicodedata.category(chr(u)) == "No"
+                   for u in g.unicodes) or is_empty(g.path):  # No: fractions, which grow past the cell too
             return True
         x0, _, x1, _ = self.ink(g.path)
         return SPILL[0] <= x0 and x1 <= SPILL[1]
+
+    def squeezed(self, g):
+        return any(unicodedata.category(chr(u)) == "No" or unicodedata.normalize("NFKD", chr(u)) != chr(u) for u in g.unicodes)
 
     def kind(self, name, seen=()):
         """Slab form of a glyph: its own, or its base's through components."""
@@ -507,6 +511,16 @@ class _Fitter:
             r = g.with_(path=p, adv=ADV)
         elif is_empty(g.path):
             r = g.with_(adv=ADV)
+        elif g.origin == "fira" and g.adv == ADV and self.squeezed(g):
+            # a Fira composite or fraction that left the cell: squeezed as a whole. The stroke
+            # logic misreads marks as strokes (it made Greek capitals with breathings bold in Light)
+            x0, _, x1, _ = self.ink(g.path)
+            u = _shear(g.path, -self.tan)
+            k = min(1.0, (ADV - MARGIN) / (x1 - x0))
+            u = remap(u, lambda x, y: (x * k, y))
+            p = _shear(u, self.tan)
+            x0, _, x1, _ = self.ink(p)
+            r = g.with_(path=translate(p, (ADV - x0 - x1) / 2), adv=ADV)
         else:
             p = self.place(g, self.param_for(name))
             if _worse(g.path, p):  # the base's fit welds this glyph's accents (or its own fit did): fit it alone

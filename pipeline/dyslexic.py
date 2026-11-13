@@ -612,7 +612,7 @@ def wedge_dots(q, ch, w, xh):
 
 # ---------- one glyph ----------
 
-def _design(g, ch, W, cues=True, k=1.0):
+def _design(g, ch, W, cues=True, k=1.0, even=False):
     """The design on one flat glyph (upright path), before SIZE. -> (path, advance).
     Fira glyphs keep their advance (600 cell) and their centre."""
     cue = base_letter(ord(ch)) if cues else ""
@@ -654,15 +654,20 @@ def _design(g, ch, W, cues=True, k=1.0):
             p = remap(p, lambda x, y: (mid + (x - mid) * PUNCT_BIG, y * PUNCT_BIG))
     # weight
     body = embolden(p, dt + (db - dt) * 0.5 ** POWER)  # spacing reference: the mid-height body
-    q = keep(ballast(p, XH if lower else C.CAP * 0.8 * CAP_TALL, dt, db, dd), p)
-    if ch.isalnum() and bounds(p)[1] > -60:
-        q = flat_foot(q, W.flat)
-    t = math.tan(math.radians(LEAN.get(cue, 0)))
-    if TUCKS.get(cue, "t")[0] == "b":
-        q = tuck(q, TUCKS[cue], XH, W.foot, W.top, lambda y: y * t)
-    q = flare(q, W)
-    if TUCKS.get(cue, "b")[0] == "t":
-        q = tuck(q, TUCKS[cue], XH, W.foot, W.top, lambda y: y * t)
+    if even:
+        # last resort before the plain glyph: the same weight put on evenly, no wedge. A dense
+        # letter whose wedge closes a pocket (Ĳ, ẞ, Ѭ) still gets the family's weight.
+        q = body
+    else:
+        q = keep(ballast(p, XH if lower else C.CAP * 0.8 * CAP_TALL, dt, db, dd), p)
+        if ch.isalnum() and bounds(p)[1] > -60:
+            q = flat_foot(q, W.flat)
+        t = math.tan(math.radians(LEAN.get(cue, 0)))
+        if TUCKS.get(cue, "t")[0] == "b":
+            q = tuck(q, TUCKS[cue], XH, W.foot, W.top, lambda y: y * t)
+        q = flare(q, W)
+        if TUCKS.get(cue, "b")[0] == "t":
+            q = tuck(q, TUCKS[cue], XH, W.foot, W.top, lambda y: y * t)
     # letter cues, drawn after the weight as round marker strokes
     pre = bounds(q)
     if cue in TOES:
@@ -724,25 +729,44 @@ def _one(g, src, ch, W, tan):
     """One design glyph: full design, else without the letter cues, else None (caller: plain)."""
     up = remap(src.path, lambda x, y: (x - y * tan, y)) if tan else src.path
     flat = src.with_(path=up)
-    # a comma or iota below is its own piece: the foot's growth swallows it, so it is tried
-    # further down first (strict), and only then allowed to join
-    ps = sans.components(up) if set(unicodedata.normalize("NFD", ch)) & BELOW else []
-    drops = [(s, True) for s in (0, 25, 50, 75)] + [(0, False)] if len(ps) > 1 else [(0, False)]
-    for (cues, k), (drop, strict) in ((a, b) for a in ((True, 1.0), (False, 1.0)) + tuple((False, k) for k in GROWTHS[1:])
-                                      for b in drops):
-        try:
-            if drop:
-                moved = Path()
-                for c in unweld.spread(ps, drop):
-                    moved.addPath(c)
-                q, adv = _design(src.with_(path=moved), ch, W, cues, k)
-            else:
-                q, adv = _design(flat, ch, W, cues, k)
-        except PathOpsError:
-            q = None
+    # The weight welds close pieces (an accent to its capital, a comma or iota to the foot above
+    # it). Before a lighter growth is tried, the pieces start further apart; if that is not
+    # enough, the weld is cut open (unweld.split). Only then may a mark below join its foot.
+    ps = sans.components(up)
+    tu = topology.of_path(up)
+
+    def attempts(cues, k, even=False):
+        q = adv = None
+        for drop in (0, 25, 50, 75, 100, 125):
+            try:
+                if drop:
+                    moved = Path()
+                    for c in unweld.spread(ps, drop):
+                        moved.addPath(c)
+                    q, adv = _design(src.with_(path=moved), ch, W, cues, k, even)
+                else:
+                    q, adv = _design(flat, ch, W, cues, k, even)
+            except PathOpsError:
+                q = None
+            yield q, adv, True
+            tq = topology.of_path(q) if q is not None and not is_empty(q) else None
+            welded = bool(tq and tu) and tq[0] < tu[0]
+            if drop == 0:
+                first = (q, adv) if welded else None
+            if not welded or len(ps) < 2:
+                break  # failed some other way: moving pieces won't help
+        if first:
+            r = unweld.split(first[0], tu[0])
+            if r is not None:
+                yield r, first[1], True
+            yield first[0], first[1], False
+
+    plans = ((True, 1.0, False), (False, 1.0, False)) + tuple((False, k, False) for k in GROWTHS[1:]) \
+        + tuple((False, k, True) for k in GROWTHS + (0.25,))
+    for (cues, k, even), (q, adv, strict) in ((a, b) for a in plans for b in attempts(*a)):
         if q is not None and not is_empty(q) and _sound(q, up, ch, strict):
-            if not cues or k < 1:
-                FELL[g.name] = "no cues" if k == 1 else f"growth {k}"
+            if not cues or k < 1 or even:
+                FELL[g.name] = f"even {k}" if even else "no cues" if k == 1 else f"growth {k}"
                 FALLBACKS[FELL[g.name]] += 1
             if g.origin == "fira":  # sized about the cell's own centre line
                 cx = (bounds(up)[0] + bounds(up)[2]) / 2
@@ -783,6 +807,7 @@ def dyslexify(base_of, weight, italic):
     lite = base_of(W.src)
     tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
     out = GlyphSet(own).copy_meta(own)
+    plain = []
     for n, g in own.items():
         if is_empty(g.path) and g.origin == "neue" and set(g.unicodes) & {0x20, 0xA0}:
             out[n] = g.with_(adv=(g.adv + 2 * C.DYS_TRACK + C.DYS_WORD) * SIZE)
@@ -798,8 +823,23 @@ def dyslexify(base_of, weight, italic):
             if kind == "design":
                 FELL[n] = "plain"
                 FALLBACKS["plain"] += 1
+                plain.append(n)
             new = _plain(g)
         out[n] = new
+    # a two-letter glyph that fell back (Ĳ: any weight closes the pocket between I and J) is set
+    # from its designed letters instead of staying light
+    by = out.by_unicode()
+    for n in plain:
+        ch = _char(own, own[n]) or ""
+        parts = [by.get(ord(c)) for c in unicodedata.normalize("NFKD", ch)]
+        if own[n].origin == "neue" and len(parts) > 1 and all(parts) and all(c.isalpha() for c in unicodedata.normalize("NFKD", ch)):
+            p, x = Path(), 0.0
+            for m in parts:
+                p.addPath(translate(out[m].path, x))
+                x += out[m].adv
+            out[n] = own[n].with_(path=p, adv=x)
+            FELL[n] = "letters"
+            FALLBACKS["plain"] -= 1
     res = compose.recompose(out)
     # A composite whose cedilla / ogonek no longer reaches the redrawn letter (the foot was
     # sliced flat): draw the whole flat composite instead, as for Neue's own accented letters.

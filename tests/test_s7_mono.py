@@ -17,9 +17,10 @@ STYLES = [("Regular", False, False), ("Regular", True, False), ("Bold", False, F
 @lru_cache(maxsize=None)
 def sets(weight="Regular", it=False, dys=False):
     """(input to the mono stage, its output)."""
-    base = family._base(weight, it, dys)
     if dys:
-        base = dyslexic.dyslexify(base, weight, it)
+        base = dyslexic.dyslexify(lambda w: family._base(w, it, False, True), weight, it)
+    else:
+        base = family._base(weight, it, False)
     return base, mono.monospace(base, weight, dys)
 
 
@@ -92,9 +93,18 @@ def test_mono_forms(dys):
 @pytest.mark.parametrize("style", STYLES)
 def test_fira_cells_and_marks_untouched(style):
     base, gs = sets(*style)
+    weight, _, dys = style
+    fitter = mono._Fitter(base, mono.target_stem(weight, dys), mono._italic_tan(base), dys)
+    refit = 0
     for n, x in gs.items():
-        if x.mark or (x.origin == "fira" and base[n].adv == C.MONO_ADV):
+        if x.mark or fitter.fixed(base[n]):
             assert x.path is base[n].path, n
+        elif base[n].origin == "fira" and base[n].adv == C.MONO_ADV and not is_empty(x.path):
+            refit += 1  # a letter or fraction whose ink left the cell: fitted, and inside it now
+            x0, _, x1, _ = fitter.ink(x.path)
+            assert mono.SPILL[0] - 1 <= x0 and x1 <= mono.SPILL[1] + 1, n
+            assert x.adv == C.MONO_ADV, n
+    assert refit < 400  # the exception, not the rule
 
 
 def test_input_not_mutated():

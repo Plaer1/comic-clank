@@ -104,7 +104,7 @@ def _bold(p, d, a, name):
         if wide is None or len(proportional.pieces(wide)) < len(ps):
             bold = _try(lambda: _apart(ps, d, a), a0)
             for s in (25, 50, 75) if bold is None else ():  # grow-apart failed: start further apart
-                w = _try(lambda: _grow(_join(unweld.spread(ps, s)), d, a), a0)
+                w = _try(lambda: _apart(unweld.spread(ps, s), d, a), a0)
                 if w is not None and len(proportional.pieces(w)) == len(ps):
                     bold = w
                     break

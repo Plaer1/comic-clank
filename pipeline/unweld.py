@@ -47,7 +47,12 @@ def _step(parts, welds, gap):
                     n = math.hypot(mx - zx, my - zy) or 1.0
                     step = (b, (move[a][0] + gap * (mx - zx) / n, move[a][1] + gap * (my - zy) / n))
         if step is None:
-            break
+            # a group of small pieces welded only to each other (the two strokes of a double
+            # acute): its largest piece stays put too
+            rest = [k for pair in welds for k in pair if k not in move]
+            if not rest:
+                break
+            step = (max(rest, key=lambda k: abs(parts[k].area)), (0.0, 0.0))
         move[step[0]] = step[1]
     out = Path()
     for k, c in enumerate(parts):
@@ -140,9 +145,16 @@ def split(p, want, gap=GAP):
             own = [next((k for k, c in enumerate(parts) if not is_empty(intersect(c, core_))), None) for core_ in cs]
             if None in own or len(set(own)) != want:
                 continue
-            out = _step(parts, {(own[i], own[j]): z for (i, j), z in welds.items()}, gap)
-            if topology.of_path(out) == (want, t[1]):
-                return out
+            pairs = {(own[i], own[j]): z for (i, j), z in welds.items()}
+            # the hairline is a lens bitten out of both pieces: each piece gets its own side back
+            # (the ink its core grows back over), when the step clears it
+            whole = list(parts)
+            for i, k in enumerate(own):
+                whole[k] = union(whole[k], intersect(p, back[i]))
+            for ps in (whole, parts):
+                out = _step(ps, pairs, gap)
+                if topology.of_path(out) == (want, t[1]):
+                    return out
         except PathOpsError:
             continue
     return None
