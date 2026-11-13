@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pipeline import config as C, dyslexic, family, mono  # noqa: E402
+from pipeline import config as C, dyslexic, family, mono, topology  # noqa: E402
 from pipeline.geom import bounds, is_empty, stem_widths  # noqa: E402
 
 CELL_FIXED = (".liga", ".spacer", ".seq")
@@ -102,3 +102,18 @@ def test_input_not_mutated():
     before = {n: (x.adv, x.path) for n, x in base.items()}
     mono.monospace(base, "Regular", False)
     assert all(base[n].adv == a and base[n].path is p for n, (a, p) in before.items())
+
+
+def test_lslash_is_one_piece_at_semibold():
+    # the tip of the slash is a run of its own at the stem probe height: the flag and tail hung from it
+    base, gs = sets("SemiBold")
+    assert topology.of_path(g(base, "ł").path) == topology.of_path(g(gs, "ł").path) == (1, 0)
+    stem = mono._stem(g(base, "ł").path, "l")
+    assert stem[1] - stem[0] > 0.8 * C.stem("SemiBold"), stem  # the stem, not the slash tip (half as wide)
+
+
+def test_stage_adds_no_topology_defects():
+    base, gs = sets("SemiBold")
+    was, now = topology.defects(base), topology.defects(gs)
+    added = {k: sorted(set(now[k]) - set(was[k])) for k in topology.KINDS if k != "merged"}
+    assert not any(added.values()), added

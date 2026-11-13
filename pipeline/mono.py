@@ -29,6 +29,7 @@ import math
 from . import config as C
 from pathops import PathOpsError
 
+from .topology import of_path
 from .geom import (Path, _stroked, bounds, clean, difference, embolden, intersect, is_empty, rect,
                    remap, scale, translate, union)
 
@@ -48,6 +49,10 @@ FAR = 5000
 SPILL = (-20, ADV + 20)
 ITALIC_MID = 300  # italic ink is judged deslanted about this height
 CELL_FIXED = (".liga", ".spacer", ".seq")
+# Stroke weight a condensed glyph gets back, tried in order until the fit keeps the glyph's pieces
+# and holes: the embolden can weld slabs, accents and tight joins (serifed Bold Ω, Greek capitals
+# with breathings). 0 is a plain squeeze, which cannot change them.
+REGAIN = (1.0, 0.6, 0.3, 0.0)
 MID_Y = 250       # stem probe height (below every x-height, above every descender)
 PROBES = (130, 190, 250)
 
@@ -167,15 +172,28 @@ def _runs(p, y):
 
 def _stem(p, kind):
     """(x0, x1) of the main stem: the narrowest run over a few low probe heights (ł's slash
-    and r's arm make some of them wide). j's stem is its rightmost run."""
-    best = None
+    and r's arm make some of them wide). j's stem is its rightmost run. The lowest probe says
+    which run is the stem: higher up, the tip of ł's slash can be a run of its own beside it
+    (SemiBold), and the flag and tail must not hang from that."""
+    best = cx = None
     for y in PROBES:
         runs = _runs(p, y)
+        if cx is not None:
+            runs = [r for r in runs if r[0] <= cx <= r[1]]
         if runs:
             r = runs[-1] if kind == "j" else runs[0]
+            if cx is None:
+                cx = (r[0] + r[1]) / 2
             if best is None or r[1] - r[0] < best[1] - best[0]:
                 best = r
     return best
+
+
+def _worse(a, b):
+    """Did b lose or gain a hole, or break into more pieces than a? (Fewer pieces is an
+    accent touching its letter: topology.py lists that as "merged", not as a defect.)"""
+    ta, tb = of_path(a), of_path(b)
+    return bool(ta and tb) and (tb[1] != ta[1] or tb[0] > ta[0])
 
 
 def slab(p, kind, tail=True, flag=True):
@@ -244,7 +262,7 @@ class _Fitter:
             u = slab(u, kind[0], tail=not self.dys, flag=kind != "l'")
         return translate(_shear(u, self.tan), dx)
 
-    def condense(self, u, room):
+    def condense(self, u, room, regain=1.0):
         """-> shape(u): condense u's ink to `room`, strokes back at their own weight where
         the counters allow. Otherwise (Bold M W w) the inner strokes get lighter, down to
         1 - INNER_DROP of that weight, and the outer strokes are stretched back towards
@@ -280,7 +298,7 @@ class _Fitter:
 
         def make(lam, room_):
             inner, k = plan(lam, room_)
-            d = inner - k * s
+            d = (inner - k * s) * regain
 
             def stage1(v):
                 v = remap(v, lambda x, y: (x0 + (x - x0) * k, y))
@@ -335,7 +353,7 @@ class _Fitter:
                 return lambda v, shape=shape: remap(shape(v), lambda x, y: (x0 + (x - x0) * over, y))
             lam = min(1.0, lam + 0.1)
 
-    def own_params(self, g, kind):
+    def own_params(self, g, kind, regains=REGAIN):
         u = _shear(g.path, -self.tan)
         x0, _, x1, _ = bounds(u)
         ink = x1 - x0
@@ -344,8 +362,31 @@ class _Fitter:
                 return (None, None, (ADV - g.adv) / 2)  # keep the designed sidebearing balance
             prm = (None, kind, 0)
         else:
-            prm = (self.condense(u, min(ROOM_MAX, ROOM + ROOM_GROW * (ink - ROOM))), kind, 0)
+            for regain in regains:
+                prm = (self.condense(u, min(ROOM_MAX, ROOM + ROOM_GROW * (ink - ROOM)), regain), kind, 0)
+                if not _worse(g.path, self.transform(g.path, prm)):
+                    break
         return prm[:2] + (ADV / 2 - self.middle(self.transform(g.path, prm), kind),)
+
+    def place(self, g, prm):
+        """The glyph under prm, brought into the cell."""
+        p = self.transform(g.path, prm)
+        x0, _, x1, _ = self.ink(p)
+        if x1 - x0 > SPILL[1] - SPILL[0]:  # too wide even shifted: fit this glyph on its own
+            p = self.transform(g.path, self.own_params(g, None))  # plain condense: mono forms would widen it again
+            x0, _, x1, _ = self.ink(p)
+            if x1 - x0 > SPILL[1] - SPILL[0]:  # odd shape the stroke logic overshot on (onehalf): plain squeeze
+                p = _shear(scale(_shear(p, -self.tan), ROOM_MAX / (x1 - x0), 1), self.tan)
+                x0, _, x1, _ = self.ink(p)
+        if ADV < x1 - x0:  # a little wider than the cell (Aogonek, Greek caps with breathings):
+            # squeeze by at most 6%, too little to deform (unslanted, so an italic keeps its angle)
+            p = _shear(scale(_shear(p, -self.tan), (ADV - 1) / (x1 - x0), 1), self.tan)
+            x0, _, x1, _ = self.ink(p)
+        # shift in, keeping the base's shape: clear of the neighbours when the ink allows
+        lo, hi = next(((a, b) for a, b in ((MARGIN, ADV - MARGIN), (MARGIN / 2, ADV - MARGIN / 2), (0, ADV), SPILL) if x1 - x0 <= b - a), SPILL)
+        if x0 < lo or x1 > hi:
+            p = translate(p, lo - x0 if x0 < lo else hi - x1)
+        return p
 
     def middle(self, p, kind):
         """x the cell centres on: the mid-height body, so a left-leaning top flare or a
@@ -387,22 +428,13 @@ class _Fitter:
         elif is_empty(g.path):
             r = g.with_(adv=ADV)
         else:
-            p = self.transform(g.path, self.param_for(name))
-            x0, _, x1, _ = self.ink(p)
-            if x1 - x0 > SPILL[1] - SPILL[0]:  # too wide even shifted: fit this glyph on its own
-                p = self.transform(g.path, self.own_params(g, None))  # plain condense: mono forms would widen it again
-                x0, _, x1, _ = self.ink(p)
-                if x1 - x0 > SPILL[1] - SPILL[0]:  # odd shape the stroke logic overshot on (onehalf): plain squeeze
-                    p = _shear(scale(_shear(p, -self.tan), ROOM_MAX / (x1 - x0), 1), self.tan)
-                    x0, _, x1, _ = self.ink(p)
-            if ADV < x1 - x0:  # a little wider than the cell (Aogonek, Greek caps with breathings):
-                # squeeze by at most 6%, too little to deform (unslanted, so an italic keeps its angle)
-                p = _shear(scale(_shear(p, -self.tan), (ADV - 1) / (x1 - x0), 1), self.tan)
-                x0, _, x1, _ = self.ink(p)
-            # shift in, keeping the base's shape: clear of the neighbours when the ink allows
-            lo, hi = next(((a, b) for a, b in ((MARGIN, ADV - MARGIN), (MARGIN / 2, ADV - MARGIN / 2), (0, ADV), SPILL) if x1 - x0 <= b - a), SPILL)
-            if x0 < lo or x1 > hi:
-                p = translate(p, lo - x0 if x0 < lo else hi - x1)
+            p = self.place(g, self.param_for(name))
+            if _worse(g.path, p):  # the base's fit welds this glyph's accents (or its own fit did): fit it alone
+                for regain in REGAIN:
+                    q = self.place(g, self.own_params(g, None, (regain,)))
+                    if not _worse(g.path, q):
+                        p = q
+                        break
             r = g.with_(path=p, adv=ADV)
         self.out[name] = r
         return r
