@@ -572,8 +572,8 @@ def wedge_dots(q, ch, w, xh):
             return q
         dot = max(comps, key=lambda c: bounds(c)[1])
         b = bounds(dot)
-        if b[1] < 0.8 * xh or b[3] - b[1] > 1.6 * (b[2] - b[0]):
-            return q  # not a dot (an accent, or the stem itself)
+        if b[1] < 0.8 * xh or b[3] - b[1] > 2.5 * (b[2] - b[0]):  # Neue Light's dot is a pill, 1.8 x its width
+            return q  # not a dot (the stem itself)
         for c in comps:
             out.addPath(wedge((b[0] + b[2]) / 2, xh + w["gap"], w) if c is dot else c)
         return out

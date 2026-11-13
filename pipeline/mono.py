@@ -29,6 +29,7 @@ import math
 from . import config as C
 from pathops import PathOpsError
 
+from .dynamics import components
 from .topology import of_path
 from .geom import (Path, _stroked, bounds, clean, difference, embolden, intersect, is_empty, rect,
                    remap, scale, translate, union)
@@ -189,6 +190,48 @@ def _stem(p, kind):
     return best
 
 
+DYS_TOP = 0.735      # Dyslexic: stem at the x-height / stem at mid height (all weights within 1%)
+DYS_DOT_GAP = 2.0    # Dyslexic i j: white between the flag's roof and the wedge dot, x the top stem
+DYS_MARK_GAP = 0.6   # ... and between the roof and any other mark above it (accents)
+
+
+def dys_marks(u, kind, top):
+    """Dyslexic Mono i j (and their accented forms), after the flag is on. The flag makes a roof
+    under the wedge dot, and a wide squat dot close over a roof reads as a circumflex. So the
+    dot is lifted to DYS_DOT_GAP x the top stem above the roof and set over the stem, not over
+    roof + stem; accents keep at least DYS_MARK_GAP. Nothing goes above the ascent line."""
+    if kind not in ("i", "j"):
+        return u
+    comps = sorted(components(u), key=lambda c: bounds(c)[1])
+    if len(comps) < 2:
+        return u
+    body = max(comps, key=lambda c: abs(c.area)) if kind == "i" else comps[0]
+    roof = bounds(body)[3]
+    marks = [c for c in comps if c is not body and bounds(c)[1] >= roof - 2]
+    if not marks:
+        return u
+    low, high = min(bounds(c)[1] for c in marks), max(bounds(c)[3] for c in marks)
+    b = bounds(marks[0])
+    foot = _runs(marks[0], b[1] + 0.15 * (b[3] - b[1]))  # above the round corners
+    # the wedge dot: squat, standing on a flat foot most of its width (an acute stands on a point)
+    # (and a circumflex on two)
+    dot = len(marks) == 1 and b[3] - b[1] < 1.1 * (b[2] - b[0]) and len(foot) == 1 and foot[0][1] - foot[0][0] > 0.6 * (b[2] - b[0])
+    lift = max(0.0, (DYS_DOT_GAP if dot else DYS_MARK_GAP) * top - (low - roof))
+    lift = min(lift, max(0.0, C.ASCENT - 5 - high))
+    dx = 0.0
+    run = _stem(u, kind)
+    if dot and run:
+        dx = (run[0] + run[1]) / 2 - (foot[0][0] + foot[0][1]) / 2
+    if abs(dx) < 5:  # already over the stem (the wedge leans a little by design)
+        dx = 0.0
+    if not lift and not dx:
+        return u
+    out = Path()
+    for c in comps:
+        out.addPath(translate(c, dx, lift) if any(c is m for m in marks) else c)
+    return out
+
+
 def _worse(a, b):
     """Did b lose or gain a hole, or break into more pieces than a? (Fewer pieces is an
     accent touching its letter: topology.py lists that as "merged", not as a defect.)"""
@@ -196,8 +239,9 @@ def _worse(a, b):
     return bool(ta and tb) and (tb[1] != ta[1] or tb[0] > ta[0])
 
 
-def slab(p, kind, tail=True, flag=True):
-    """Add Fira-style mono flag/foot/tail to an i j l r outline (unslanted, upright coords)."""
+def slab(p, kind, tail=True, flag=True, flag_w=None):
+    """Add Fira-style mono flag/foot/tail to an i j l r outline (unslanted, upright coords).
+    flag_w (Dyslexic): thickness of the flag; default the stem's own at mid height."""
     run = _stem(p, kind)
     if run is None:
         return p  # shape we don't recognise (e.g. a replaced dyslexic form): leave it
@@ -207,7 +251,9 @@ def slab(p, kind, tail=True, flag=True):
     if stem is None:
         return p
     ybot, ytop = stem[1], stem[3]
-    out = p if not flag else union(p, _stroke([(cx, ytop - sw / 2), (cx - FLAG[kind], ytop - sw / 2)], sw))
+    fw = min(sw, flag_w or sw)
+    # a thinner flag has a smaller round tip: it runs that much further, so it ends where the full one did
+    out = p if not flag else union(p, _stroke([(cx, ytop - fw / 2), (cx - FLAG[kind] - (sw - fw) / 2, ytop - fw / 2)], fw))
     if kind in FOOT:
         a, b = FOOT[kind]
         out = union(out, _stroke([(cx - a, ybot + sw / 2), (cx + b, ybot + sw / 2)], sw))
@@ -259,7 +305,11 @@ class _Fitter:
         if kind:
             # S9 already gives dyslexic l a foot curl. "l'" = l with a caron beside the stem top
             # (lcaron): a flag on the other side would read as a T-bar, so it gets the tail only
-            u = slab(u, kind[0], tail=not self.dys, flag=kind != "l'")
+            if self.dys:
+                top = DYS_TOP * self.stem  # the Dyslexic stroke is a wedge: its top is this share of the mid stem
+                u = dys_marks(slab(u, kind[0], tail=False, flag=kind != "l'", flag_w=top), kind[0], top)
+            else:
+                u = slab(u, kind[0], tail=True, flag=kind != "l'")
         return translate(_shear(u, self.tan), dx)
 
     def condense(self, u, room, regain=1.0):
