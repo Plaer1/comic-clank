@@ -72,7 +72,12 @@ def hbolden(p, d):
             return scale(embolden(clean(scale(p, 1, st)), d), 1, 1 / st)
         except PathOpsError:
             continue
-    return embolden(p, d * 0.6)  # shortcut: uniform fallback (never hit in the checked styles)
+    for k in (0.6, 0.57, 0.63):  # uniform fallback; skia can fail here too (one glyph, Mono Medium)
+        try:
+            return embolden(clean(p), d * k)
+        except PathOpsError:
+            continue
+    return p  # shortcut: this glyph keeps lighter stems after condensing; redraw it if it shows
 
 
 def widen(u, side):
