@@ -34,7 +34,7 @@ import unicodedata
 import pathops
 from fontTools.pens.basePen import BasePen
 
-from . import comicify, config as C, italic as I, proportional, sans, serif, topology
+from . import comicify, config as C, italic as I, proportional, sans, serif, topology, unweld
 from .geom import Path, bounds, clean, difference, embolden, intersect, is_empty, rect, remap, thin, translate, union
 
 BOLD_STEM = C.stem("Bold", flat=True)  # 106.7: the flat Bold core's stem
@@ -103,6 +103,11 @@ def _bold(p, d, a, name):
         wide = _try(lambda: _grow(p, d + GAP / 2, a), a0)
         if wide is None or len(proportional.pieces(wide)) < len(ps):
             bold = _try(lambda: _apart(ps, d, a), a0)
+            for s in (25, 50, 75) if bold is None else ():  # grow-apart failed: start further apart
+                w = _try(lambda: _grow(_join(unweld.spread(ps, s)), d, a), a0)
+                if w is not None and len(proportional.pieces(w)) == len(ps):
+                    bold = w
+                    break
             if bold is None:
                 MERGED.append(name)  # plain embolden instead: pieces may touch
     return bold if bold is not None else _try(lambda: _grow(p, d, a), a0)

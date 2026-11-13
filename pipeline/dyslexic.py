@@ -46,7 +46,7 @@ from fontTools.misc.bezierTools import splitCubicAtT
 from fontTools.pens.basePen import BasePen
 from pathops import LineCap, LineJoin, PathOpsError
 
-from . import comicify, compose, config as C, dynamics, sans, topology
+from . import comicify, compose, config as C, dynamics, sans, topology, unweld
 from .geom import (Path, bounds, clean, difference, embolden, intersect, is_empty, rect, remap,
                    scale, translate, union)
 from .glyphs import GlyphSet
@@ -705,7 +705,7 @@ def _tidy(q, below):
     return out if changed else q
 
 
-def _sound(q, src, ch):
+def _sound(q, src, ch, strict=False):
     """Same pieces and holes as the flat glyph (dotted zero: one more piece; ! ?: rebuilt
     from stroke + wedge, so two pieces)."""
     a, b = topology.of_path(q), topology.of_path(src)
@@ -715,7 +715,7 @@ def _sound(q, src, ch):
         return a == (2, b[1])
     if ch == "0":
         return a == (b[0] + 1, b[1])
-    if a[1] == b[1] and a[0] == b[0] - 1 and set(unicodedata.normalize("NFD", ch)) & BELOW:
+    if not strict and a[1] == b[1] and a[0] == b[0] - 1 and set(unicodedata.normalize("NFD", ch)) & BELOW:
         return True  # a cedilla, ogonek, comma or iota below may join the foot it hangs from
     return a == b
 
@@ -724,12 +724,23 @@ def _one(g, src, ch, W, tan):
     """One design glyph: full design, else without the letter cues, else None (caller: plain)."""
     up = remap(src.path, lambda x, y: (x - y * tan, y)) if tan else src.path
     flat = src.with_(path=up)
-    for cues, k in ((True, 1.0), (False, 1.0)) + tuple((False, k) for k in GROWTHS[1:]):
+    # a comma or iota below is its own piece: the foot's growth swallows it, so it is tried
+    # further down first (strict), and only then allowed to join
+    ps = sans.components(up) if set(unicodedata.normalize("NFD", ch)) & BELOW else []
+    drops = [(s, True) for s in (0, 25, 50, 75)] + [(0, False)] if len(ps) > 1 else [(0, False)]
+    for (cues, k), (drop, strict) in ((a, b) for a in ((True, 1.0), (False, 1.0)) + tuple((False, k) for k in GROWTHS[1:])
+                                      for b in drops):
         try:
-            q, adv = _design(flat, ch, W, cues, k)
+            if drop:
+                moved = Path()
+                for c in unweld.spread(ps, drop):
+                    moved.addPath(c)
+                q, adv = _design(src.with_(path=moved), ch, W, cues, k)
+            else:
+                q, adv = _design(flat, ch, W, cues, k)
         except PathOpsError:
             q = None
-        if q is not None and not is_empty(q) and _sound(q, up, ch):
+        if q is not None and not is_empty(q) and _sound(q, up, ch, strict):
             if not cues or k < 1:
                 FELL[g.name] = "no cues" if k == 1 else f"growth {k}"
                 FALLBACKS[FELL[g.name]] += 1

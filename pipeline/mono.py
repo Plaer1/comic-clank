@@ -25,6 +25,7 @@ Rules by origin:
   - Combining marks: adv 0, outline untouched (features.mark_features places them).
 """
 import math
+import unicodedata
 
 from . import config as C
 from pathops import PathOpsError
@@ -279,6 +280,17 @@ class _Fitter:
         """Ink box; italics measured deslanted about ITALIC_MID so the lean itself isn't spill."""
         return bounds(remap(p, lambda x, y: (x - (y - ITALIC_MID) * self.tan, y)) if self.tan else p)
 
+    def fixed(self, g):
+        """A Fira glyph that keeps its cell as drawn. Not a letter whose ink leaves the cell
+        (Greek capitals with breathings hang 200 units out; Dyslexic growth pushes wide Cyrillic
+        out): those are fitted like any other letter. Symbols may spill by design (box drawing)."""
+        if g.origin != "fira" or g.adv != ADV:
+            return False
+        if not any(unicodedata.category(chr(u))[0] == "L" for u in g.unicodes) or is_empty(g.path):
+            return True
+        x0, _, x1, _ = self.ink(g.path)
+        return SPILL[0] <= x0 and x1 <= SPILL[1]
+
     def kind(self, name, seen=()):
         """Slab form of a glyph: its own, or its base's through components."""
         if name in SLAB:
@@ -467,7 +479,7 @@ class _Fitter:
     def param_for(self, name):
         if name not in self.params:
             g = self.gs[name]
-            if g.origin == "fira" and g.adv == ADV:
+            if self.fixed(g):
                 self.params[name] = (None, None, 0)
             elif g.origin == "fira":  # Fira glyph a later stage (S9) respaced: refit, no mono forms
                 self.params[name] = self.own_params(g, None)
@@ -483,7 +495,7 @@ class _Fitter:
         if name in self.out:
             return self.out[name]
         g = self.gs[name]
-        if g.mark or (g.origin == "fira" and g.adv == ADV):
+        if g.mark or self.fixed(g):
             r = g
         elif g.origin == "fira" and any(t in name for t in CELL_FIXED):
             r = g.with_(adv=ADV)  # S6 places these by exact negative LSB: never move
