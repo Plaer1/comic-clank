@@ -26,7 +26,7 @@ import pathops
 from fontTools.pens.basePen import BasePen
 
 from . import config as C, glyphs
-from .dynamics import cone, top_flare
+from .dynamics import components, cone, top_flare
 from .geom import (bounds, clean, difference, embolden, intersect, is_empty, offset, rect, remap,
                    stem_widths, thin, translate, union)
 from .glyphs import GlyphSet
@@ -337,16 +337,17 @@ def _offset(p, d):
     """geom.offset -> (path, d applied). Thinning (d < 0, Light) works on the merged outline:
     Fira draws a bar and its stem as overlapping contours, and thin() strokes every contour,
     so the edges buried inside a join were cut out too (white notches round each crossing;
-    the letter fell apart). Strokes much thinner than the stem (a hairline join, the small
-    letters of control pictures) cannot give up the full amount: the thinning is halved, then
-    dropped, while it would break a piece off, change the holes or eat over 40% of the ink."""
-    if d >= 0:
-        return offset(p, d), d
+    the letter fell apart). The offset is halved, then dropped, while it would change the
+    pieces or the holes (thinning cuts a hairline join, growth joins two pieces or walls in a
+    pocket) or, thinning, eat over 40% of the ink (the small letters of control pictures)."""
     base = clean(p)
     t0, a0 = (_topo(base, HOLE_MIN), _holes(base)), _area(base)
     for dd in (d, d / 2):
-        q = thin(base, -dd)
-        if (_topo(q, HOLE_MIN), _holes(q)) == t0 and _area(q) >= 0.6 * a0:
+        try:
+            q = thin(base, -dd) if d < 0 else clean(embolden(p, dd))
+        except pathops.PathOpsError:
+            continue
+        if (_topo(q, HOLE_MIN), _holes(q)) == t0 and (d > 0 or _area(q) >= 0.6 * a0) and _sound(q, 0.6 * a0):
             return q, dd
     return p, 0.0
 
@@ -507,6 +508,38 @@ def _grow(fn, p, *a):
     return p
 
 
+def _shape(p):
+    """(pieces, holes) from HOLE_MIN up, of any path."""
+    q = clean(p)
+    return _topo(q, HOLE_MIN) - _holes(q), _holes(q)
+
+
+def _apart(fn, p, gap, *a):
+    """fn(p, *a), a growth step, run piece by piece: the growth of one piece stops `gap` short
+    of every other piece, so what the source keeps apart stays apart (an accent over its
+    letter, the cross inside ⊠) while the rest of the glyph still gets the full growth.
+    None for a one-piece glyph, a crowd of pieces, or when skia fails."""
+    parts = sorted(components(p), key=lambda c: -_area(c))
+    if not 2 <= len(parts) <= 8:
+        return None
+    try:
+        done = []
+        for i, part in enumerate(parts):
+            g = _grow(fn, part, *a)
+            if g is not part:
+                rest = pathops.Path()
+                for o in done + parts[i + 1:]:
+                    rest.addPath(o)
+                g = union(part, difference(g, embolden(rest, gap)))
+            done.append(g)
+        out = done[0]
+        for g in done[1:]:
+            out = union(out, g)
+        return out
+    except pathops.PathOpsError:
+        return None
+
+
 def _topo(p, tiny):
     """Contour count ignoring slivers smaller than `tiny` area."""
     return sum(1 for c in p.contours if abs(c.area) > tiny)
@@ -526,6 +559,23 @@ def _holes(p):
     return sum(c.clockwise != outer and abs(c.area) >= HOLE_MIN for c in cs)
 
 
+def _tidy(p):
+    """Overlap-free copy without zero-area slivers. thin() strokes every contour it is given,
+    so a sliver costs a disc of ink: the Light thinning leaves 5.6-unit fillets in the joins,
+    the close's embolden folds each into a sliver contour, and the erode then bit a round
+    notch into the stem beside the join instead of rounding it (Light P, J, к, ж, л)."""
+    return _drop(clean(p), 0.5)
+
+
+def _drop(p, min_area):
+    """p without contours smaller than min_area."""
+    out = pathops.Path()
+    for c in p.contours:
+        if abs(c.area) >= min_area:
+            c.draw(out.getPen())
+    return out
+
+
 def _morph(p, r, grow_first):
     """Close (grow_first) or open by r. Ink-adding steps are area-guarded; a close
     that comes out smaller than its input is treated as a skia failure (None)."""
@@ -533,17 +583,26 @@ def _morph(p, r, grow_first):
         try:
             if grow_first:
                 e = _grow(embolden, p, rr)
-                q = thin(e, rr) if e is not p else None
+                q = thin(_tidy(e), rr) if e is not p else None
+                # a close rounds joins, it never adds corners: more sharp corners than before
+                # is the erode biting a disc out at a degenerate spot of the grown outline
+                # (Light J's tail). Unioning the input back is no cure: skia misfires on
+                # near-coincident outlines (it fattened Regular o by 22 units on one side).
+                if q is not None and sharp_corners(q) > sharp_corners(p):
+                    continue
                 if q is not None and _sound(q, _area(p)):
                     return q
             else:
-                t = thin(p, rr)
+                t = _tidy(thin(p, rr))
                 q = _grow(embolden, t, rr) if not is_empty(t) else None
                 if q is not None and q is not t:
                     return q
         except pathops.PathOpsError:
             pass
     return None
+
+
+LAST_R = [0.0, 0.0]   # radius the last round_safe call applied: [open, close]; 0 = step skipped
 
 
 def round_safe(p, r, g0=((), ()), r_min=4.0, min_w=0.0):
@@ -558,10 +617,12 @@ def round_safe(p, r, g0=((), ()), r_min=4.0, min_w=0.0):
     # open that cuts a terminal's tip off (Bold c) leaves a speck below `tiny`: a new piece
     n0, h0, p0 = _topo(base, 0.25 * r * r), _holes(base), _topo(base, HOLE_MIN)
     gv = pockets(base, horiz=False)  # white between bars (=, E): a close must not fill it either
+    LAST_R[:] = [0.0, 0.0]
     for grow_first in (False, True):
         rr, a0 = r, _area(base)
         while rr >= r_min:
             q = _morph(base, rr, grow_first)
+            q = clean(q) if q is not None else None   # winding fixed: _holes reads holes off the winding
             a1 = _area(q) if q is not None else 0.0
             # an open can only remove ink: a result with more ink is a skia misfire (it once
             # filled Bold Ю's notch with a wedge), so the open has an area ceiling too
@@ -570,6 +631,7 @@ def round_safe(p, r, g0=((), ()), r_min=4.0, min_w=0.0):
                     and abs(abs(q.area) - a1) <= 0.01 * a1 and _keeps_gaps(q, g0, need=0.5, min_w=min_w)
                     and (not grow_first or _keeps_gaps(q, gv, horiz=False, need=0.5, min_w=min_w))):
                 base = q
+                LAST_R[grow_first] = rr
                 break
             rr *= 0.7
     return base
@@ -648,6 +710,7 @@ def fira_glyphs(weight, s, target_stem=None):
     r = ROUND_K * eff
     cls = _classify(src)
     min_run = 0.5 * l_stem(src)
+    moat = POCKET_MIN * eff   # white kept between pieces that a growth step would join
 
     # operator stroke boost: CC bar thickness (Neue hyphen + this weight's embolden) minus
     # what Fira's bar keeps after the vertical scale. Per side.
@@ -667,7 +730,7 @@ def fira_glyphs(weight, s, target_stem=None):
     hb_fira = _bar(src[src.by_unicode()[0x48]].path)
     lift = max(0.0, (hb_cc - hb_fira * C.CAP / FIRA_CAP) / (2 * (1 - hb_fira / FIRA_CAP)))
 
-    out, pre_area = GlyphSet(), {}
+    out, pre_area, round_r = GlyphSet(), {}, {}
     for n, g in src.items():
         c = cls[n]
         if c == "exempt":
@@ -714,10 +777,15 @@ def fira_glyphs(weight, s, target_stem=None):
                     t = remap(raw, lambda x, y: (x, f(y)))
                     t, dl = _offset(t, delta) if abs(delta) >= 0.75 else (t, 0.0)
                     # the sweep also undoes the height the stem offset took (Light) or added
-                    t2 = _grow(_vsweep, t, max(0.0, d_up - dl))
-                    if (t2 is not t and _keeps_gaps(t2, pockets(t, horiz=False), horiz=False)
-                            and _holes(clean(t2)) == _holes(clean(t))):
-                        q = t2
+                    gt, st = pockets(t, horiz=False), _shape(t)
+                    for t2 in (_grow(_vsweep, t, max(0.0, d_up - dl)),
+                               lambda: _apart(_vsweep, t, moat, max(0.0, d_up - dl))):
+                        t2 = t2() if callable(t2) else t2   # piece by piece only if the plain sweep joins pieces
+                        if (t2 is not None and t2 is not t and _keeps_gaps(t2, gt, horiz=False)
+                                and _shape(t2) == st):
+                            q = t2
+                            break
+                    if q is not None:
                         break
                 if q is None:
                     f = maps[kind]
@@ -744,30 +812,41 @@ def fira_glyphs(weight, s, target_stem=None):
                 box["lbrt".index(side)] = v
             box = rect(*box)
         pre_area[n] = _area(intersect(p, box) if box else p)
-        g0, h0 = pockets(p), _holes(clean(p))
+        g0, s0 = pockets(p), _shape(p)
         if "vtile" not in kinds and s > 0:  # s <= 0 is the flat Slab base: no bottom growth, no flare
             flare = not edges and _flare_ok(n, g, src, c)
-            for m in (1.0, 0.5, 0.25):      # damp the sideways growth where it would fill a gap (Bold ю)
-                q = p
+            def grown(q, m):
                 if s >= 1:   # Dyslexic keeps the bulb bands; the base look has the soft cone
                     q = bottom_weight(q, C.band_s(s), xh, k_w * m)
                 else:
                     q = _grow(cone, q, xh, C.BASE["cone"] * k_w * m, C.BASE["cone_top"])
-                if flare:
-                    q = _grow(top_flare, q, C.top_s(s), xh, k_w * m, eff)
-                if _keeps_gaps(q, g0, need=0.75, min_w=POCKET_MIN * eff) and _holes(clean(q)) == h0:
+                return _grow(top_flare, q, C.top_s(s), xh, k_w * m, eff) if flare else q
+
+            def fits(q):
+                return (q is not None and _keeps_gaps(q, g0, need=0.75, min_w=POCKET_MIN * eff)
+                        and _shape(q) == s0)
+
+            for m in (1.0, 0.5, 0.25):      # damp the sideways growth where it would fill a gap (Bold ю)
+                q = grown(p, m)
+                if not fits(q):             # it joins pieces or walls in a pocket: grow piece by piece
+                    q = _apart(grown, p, moat, m)
+                if fits(q):
                     p = q
                     DAMPED[m] += 1
                     break
             else:
                 DAMPED[0.0] += 1
         p = round_safe(p, r, g0, r_min=min(4.0, 0.12 * eff), min_w=POCKET_MIN * eff)
+        round_r[n] = (LAST_R[0] / r, LAST_R[1] / r)
         if box:
             p = intersect(p, box)
-        out[n] = g.with_(path=p)
+        # specks the ops leave behind (0-17 units^2): invisible here, but the italic stage's
+        # embolden grew them into counted pieces (Bold Italic xi, Abkhasian che)
+        out[n] = g.with_(path=_drop(p, HOLE_MIN))
     out.order = list(src.order)
     out.fira_wght, out.fira_delta = wght, delta  # provenance for proofs/tests
     out.pre_area = pre_area                       # |area| before bottom weight + rounding
+    out.round_r = round_r                         # share of the corner radius applied: (open, close)
     return out
 
 

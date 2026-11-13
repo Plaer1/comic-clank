@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pipeline import comicify as K, config as C, dynamics, family, geom, italic as I, sans
+from pipeline import comicify as K, config as C, dynamics, family, geom, glyphs, italic as I, sans, topology
 
 
 @pytest.fixture(scope="module")
@@ -76,3 +76,15 @@ def test_seq_runs_join(up, it):
         # ink groups, not contours: the holes between joined bars are contours too
         n_it = len(dynamics.components(I.laid_out(it, r)))
         assert n_it <= len(dynamics.components(I.laid_out(up, r))), stem
+
+
+@pytest.mark.parametrize("weight", ["Regular", "Bold"])
+def test_italic_keeps_topology(weight):
+    """The slant and its stem offset add no topology defect to characters only Fira has
+    (Bold Italic xi and the Abkhasian che forms used to break apart: specks grown by the offset)."""
+    fu = K.fira_glyphs(weight, C.SANS_DYNAMICS, C.stem(weight))
+    fi = I.italicize(fu, weight)
+    neue = set(glyphs.neue(weight, False).by_unicode())
+    d = {k: [n for n in v if not set(fi[n].unicodes) & neue] for k, v in topology.defects(fi).items()}
+    assert not d["FILLED COUNTER"] and not d["NEW HOLE"] and not d["BROKE APART"], d
+    assert fi["xi"].bounds != fu["xi"].bounds   # really slanted

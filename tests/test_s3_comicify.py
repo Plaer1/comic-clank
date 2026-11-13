@@ -270,8 +270,31 @@ def test_thinning_keeps_crossings_and_hairlines():
     assert d == -3 and K._topo(q, K.HOLE_MIN) == 1
 
 
-# Holes the Fira source itself has at this weight (the reference is Fira wght 400): not made by the stage.
-SOURCE_HOLES = {"Light": set(), "Bold": {"uni22AE"}}
+def test_offset_growth_keeps_pieces_apart():
+    two = geom.Path()
+    for r in (geom.rect(0, 0, 100, 100), geom.rect(101.5, 0, 200, 100)):
+        r.draw(two.getPen())
+    q, d = K._offset(two, 1.0)               # +1 per side would join them: halved
+    assert d == 0.5 and K._shape(q) == (2, 0)
+
+
+def test_apart_grows_piece_by_piece():
+    """⊠: growing the whole glyph joins the cross to its box; piece by piece it stops short."""
+    box = geom.difference(geom.rect(0, 0, 400, 400), geom.rect(50, 50, 350, 350))
+    both = geom.union(box, geom.rect(70, 70, 330, 330))
+    fat = lambda p, d: geom.embolden(p, d)
+    assert K._shape(both) == (2, 1) and K._shape(fat(both, 15)) != (2, 1)
+    q = K._apart(fat, both, 8, 15)
+    assert K._shape(q) == (2, 1) and K._area(q) > K._area(both) + 5000
+    assert K._apart(fat, box, 8, 15) is None     # one piece: nothing to keep apart
+
+
+def test_close_survives_slivers():
+    """A sliver contour must not cost a disc of ink in the erode (the Light join bites)."""
+    p = geom.Path()
+    for r in (geom.rect(0, 0, 300, 300), geom.rect(150, 150, 150.5, 150.5)):
+        r.draw(p.getPen())
+    assert K._area(K._tidy(p)) == pytest.approx(90000, rel=1e-3) and len(list(K._tidy(p).contours)) == 1
 
 
 @pytest.mark.parametrize("weight", ["Light", "Bold"])
@@ -281,5 +304,18 @@ def test_topology_of_fira_only_glyphs(weight):
     gs = K.fira_glyphs(weight, C.SANS_DYNAMICS)
     neue = set(glyphs.neue(weight, False).by_unicode())   # those are replaced by the Latin core later
     d = {k: [n for n in v if not set(gs[n].unicodes) & neue] for k, v in topology.defects(gs).items()}
-    assert not d["FILLED COUNTER"] and not d["BROKE APART"], d
-    assert set(d["NEW HOLE"]) <= SOURCE_HOLES[weight], d["NEW HOLE"]
+    assert not d["FILLED COUNTER"] and not d["BROKE APART"] and not d["NEW HOLE"], d
+    assert not [n for n, g in gs.items() if any(abs(c.area) < K.HOLE_MIN for c in g.path.contours)
+                and n in gs.round_r][:5]     # no specks for later stages to grow
+
+
+def test_light_corners_rounded_like_regular(cc):
+    """Light joins are rounded with the same share of the radius as Regular's (owner call 10)."""
+    light = K.fira_glyphs("Light", C.SANS_DYNAMICS)
+    cm = light.by_unicode()
+    for ch in "HEPJnКжклд":      # P J к ж л д had a round bite beside the join
+        assert K.sharp_corners(light[cm[ord(ch)]].path) == 0, ch
+    share = lambda gs: sum(c > 0.99 for _, c in gs.round_r.values()) / len(gs.round_r)
+    assert share(light) >= share(cc) - 0.02
+    sharp = lambda gs: sum(K.sharp_corners(gs[n].path) for n in gs.round_r)
+    assert sharp(light) <= 1.1 * sharp(cc)

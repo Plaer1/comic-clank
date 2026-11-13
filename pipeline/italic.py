@@ -14,10 +14,8 @@ Contract:
 import math
 from functools import lru_cache
 
-import pathops
-
 from . import comicify as K, config as C, glyphs
-from .geom import intersect, is_empty, offset, rect, remap, shear, stem_widths
+from .geom import intersect, is_empty, rect, remap, shear, stem_widths
 
 OY = C.XH / 2  # Neue Italic's own slant origin (measured ~240); also the math axis (244), so = - -> stay put
 MIN_D = 0.25   # skip offsets below this (no visible change, saves a stroke op per glyph)
@@ -78,10 +76,9 @@ def _slant(g, d, min_run):
         edges = [e for e in K.tile_edges(p, min_run) if e[0] in "lr"]
         if edges:
             p = K._extrude(p, edges)
-        try:
-            p = offset(p, d)
-        except pathops.PathOpsError:  # skia fails on a few degenerate Light outlines: keep them unadjusted
-            pass
+        # guarded: a hairline join (Abkhasian che's hook) or two near-touching pieces keep their
+        # topology; the offset is halved or dropped there. skia failures keep the glyph unadjusted
+        p = K._offset(p, d)[0]
         if edges:
             box = [-5000, -5000, 5000, 5000]
             for side, v in edges:
