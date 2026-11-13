@@ -1,70 +1,140 @@
-"""S9: Dyslexic letter extras on the s=1 core, glyph level (family._base; no later stage, no font build)."""
+"""S9: the Comic Clank Dyslexic design (wedge stroke, unlike mirror letters, wedge dots), glyph level.
+
+Stage tests run dyslexic.dyslexify on the flat bases (no later stage, no font build); one test builds
+Dyslexic and Dyslexic Mono Regular end to end. Slow: about 10 minutes under nice.
+"""
+import math
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # no package config; same as scripts/build.py
 
-from pipeline import config as C, dyslexic as D, family, glyphs
-from pipeline.geom import bounds
+from pipeline import comicify, config as C, dyslexic as D, family, topology  # noqa: E402
+from pipeline.geom import bounds, is_empty, remap, stem_widths  # noqa: E402
+
+LATIN = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+REBUILT = set("0!?")  # dotted zero (one piece more); ! ? are stroke + wedge (checked on their own)
 
 
-@pytest.fixture(scope="module", params=[("Regular", False), ("Bold", False), ("Light", True)],
-                ids=["Regular", "Bold", "LightItalic"])
+def base_of(italic):
+    return lambda w: family._base(w, italic, False, True)
+
+
+@pytest.fixture(scope="module", params=[("Regular", False), ("Bold", True)], ids=["Regular", "BoldItalic"])
 def style(request):
     w, it = request.param
-    core = family._base(w, it, True)
-    before = {n: core[n].bounds for n in "dqlnt"}
-    return w, it, core, before, D.dyslexify(core, w, it)
+    own = base_of(it)(w)
+    before = {n: own[n].bounds for n in "dqlnt"}
+    return w, it, own, before, D.dyslexify(base_of(it), w, it)
+
+
+def up(gs, ch, italic):
+    """Upright outline of a character."""
+    p = gs[gs.by_unicode()[ord(ch)]].path
+    t = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
+    return remap(p, lambda x, y: (x - y * t, y)) if t else p
 
 
 def test_all_glyphs_kept(style):
-    _, _, core, before, dys = style
-    assert set(dys) == set(core) and dys.order == core.order
-    assert {n: core[n].bounds for n in before} == before  # input GlyphSet untouched
+    _, _, own, before, dys = style
+    assert set(dys) == set(own) and dys.order == own.order
+    assert {n: own[n].bounds for n in before} == before  # input GlyphSet untouched
+    assert all(g.adv == 0 for g in dys.values() if g.mark)
 
 
-def test_mirror_pairs_beat_od(style):
-    w, it, core, _, dys = style
-    od = glyphs.opendyslexic(w, it)
-    for a, b, f in (("b", "d", "h"), ("p", "q", "h"), ("n", "u", "r")):
-        got = D.pair_diff(dys, a, b, f, it)
-        assert got >= D.pair_diff(od, a, b, f, it), (a, b, got)
-        assert got > D.pair_diff(core, a, b, f, it) + 0.1, (a, b, got)
-
-
-def test_thin_extremes_heavier_than_od(style):
+def test_stroke_is_a_wedge(style):
     w, it, _, _, dys = style
-    od = glyphs.opendyslexic(w, it)
-    for ch in "oea":
-        cc = D.thin_thick(D._up(dys[dys.by_unicode()[ord(ch)]].path, it))
-        ref = D.thin_thick(D._up(od[od.by_unicode()[ord(ch)]].path, it))
-        assert cc > ref, (ch, cc, ref)
+    top, foot = (v * C.DYS_SIZE for v in C.DYS_STEMS[w])
+    xh = C.xh(True)
+    run = lambda ch, f: (lambda r: r[1] - r[0])(D._hruns(up(dys, ch, it), f * xh)[0])  # leftmost stroke at f x the x-height
+    thin, thick = run("l", 0.97), run("h", 0.12)
+    assert thin == pytest.approx(top, rel=0.12) and thick == pytest.approx(foot, rel=0.12), (thin, thick)
+    assert thick > 1.5 * thin
+    # no bulb: the stem widens steadily (never narrows on the way down)
+    ws = [run("h", f) for f in (0.5, 0.4, 0.3, 0.2, 0.12)]  # below the arch
+    assert all(b >= a - 1 for a, b in zip(ws, ws[1:])), ws
+    assert bounds(up(dys, "h", it))[1] == pytest.approx(0, abs=1)  # flat foot standing on the baseline
 
 
-def test_counters_and_apertures_stay_open(style):
-    _, it, core, _, dys = style
-    for n in "abdegopq":  # rounding/shrinking keeps every counter and most of its area
-        h0, h1 = D.counters(core[n].path), D.counters(dys[n].path)
-        assert len(list(h1.contours)) == len(list(h0.contours)), n
-        assert D.area(h1) >= (0.5 if n == "e" else 0.75) * D.area(h0), n
-    for n in "ces":  # an aperture that closed would add a counter
-        assert len(list(D.counters(dys[n].path).contours)) == len(list(D.counters(core[n].path).contours)), n
+def test_mirror_letters_unlike(style):
+    _, it, _, _, dys = style
+    b, d, p, q = (bounds(up(dys, ch, it)) for ch in "bdpq")
+    assert b[3] > d[3] + 60 and p[1] < q[1] - 40          # long and short extenders
+    # d leans right, b leans back: the stem's centre at the top against the centre low down
+    def lean(ch, right):
+        g = up(dys, ch, it)
+        runs =lambda y: sorted((c.bounds[0], c.bounds[2]) for c in D.intersect(g, D.rect(-5000, y - 1, 5000, y + 1)).contours)
+        hi, lo = runs(bounds(g)[3] - 60), runs(0.5 * C.xh(True))
+        a, c = (hi[-1], lo[-1]) if right else (hi[0], lo[0])
+        return (a[0] + a[1]) / 2 - (c[0] + c[1]) / 2
+    assert lean("d", True) > 8 and lean("b", False) < -2
+    for ch in "ij":  # the dot is the wedge: wider at its foot than at its top
+        g = up(dys, ch, it)
+        dot = max(D.dynamics.components(g), key=lambda c: bounds(c)[1])
+        x0, y0, x1, y1 = bounds(dot)
+        assert stem_widths(dot, y0 + 0.15 * (y1 - y0))[0] > 1.25 * stem_widths(dot, y1 - 0.15 * (y1 - y0))[0], ch
+    assert topology.of_path(up(dys, "0", it))[0] == 2      # dotted zero
+    assert bounds(up(dys, "O", it))[2] - bounds(up(dys, "O", it))[0] > 1.15 * (bounds(up(dys, "0", it))[2] - bounds(up(dys, "0", it))[0])
 
 
-def test_features_present_and_within_width(style):
-    w, it, core, _, dys = style
-    st = C.stem(w, True)
-    for n in ("d", "q", "l", "t", "n", "dcroat", "lslash", "dcaron", "nacute"):
-        assert D.area(dys[n].path) > D.area(core[n].path) + 0.15 * st * st, n  # toe / serif drawn
-        assert dys[n].adv >= core[n].adv, n
-    for n in ("d", "q", "l", "t", "n"):
-        x0, _, x1, _ = bounds(D._up(dys[n].path, it))
-        c0, _, c1, _ = bounds(D._up(core[n].path, it))
-        assert x1 - x0 <= max(D.MAX_W, c1 - c0 + max(D.SPARE.values()) * st) + 1, n
-    # a comma below the stem keeps its room: no toe on t-comma (a toe would add >= 0.15 st^2)
-    assert D.area(dys["uni021B"].path) < D.area(core["uni021B"].path) + 0.1 * st * st
-    assert len(list(dys["zero"].path.contours)) == 3  # outline, counter, dot
-    for n in ("b", "p", "u"):  # the plain partners keep the core's width
-        assert dys[n].adv == core[n].adv, n
+def test_latin_inside_line_metrics(style):
+    _, _, _, _, dys = style
+    cm = dys.by_unicode()
+    bad = {ch: dys[cm[ord(ch)]].bounds for ch in LATIN if not (C.DESCENT <= dys[cm[ord(ch)]].bounds[1] and dys[cm[ord(ch)]].bounds[3] <= C.ASCENT)}
+    assert not bad, bad
+
+
+def test_topology_of_latin_letters(style):
+    """Pieces and holes of every Latin letter (and ASCII) are those of the flat base, or of
+    Comic Neue where the flat base itself is off (its ldot is welded)."""
+    _, _, own, _, dys = style
+    ref, bad = topology.reference(), []
+    for n, g in own.items():
+        if not g.unicodes or g.mark or is_empty(g.path):
+            continue
+        ch = chr(g.unicodes[0])
+        if not (0x21 <= ord(ch) <= 0x24F) or ch in REBUILT:
+            continue
+        a, b = topology.of_path(dys[n].path), topology.of_path(g.path)
+        merged_below = b and a == (b[0] - 1, b[1]) and set(unicodedata.normalize("NFD", ch)) & D.BELOW
+        if a != b and a != ref.get(ord(ch)) and not merged_below:
+            bad.append((n, a, b))
+    assert not bad, bad
+    cm = dys.by_unicode()
+    assert topology.of_path(dys[cm[ord("!")]].path) == (2, 0) and topology.of_path(dys[cm[ord("?")]].path) == (2, 0)
+
+
+def test_cells_and_fira_advances_kept(style):
+    _, _, own, _, dys = style
+    for n, g in own.items():
+        if g.origin == "fira":
+            assert dys[n].adv == g.adv, n
+        if g.unicodes and comicify._exempt_u(g.unicodes[0]) or any(t in n for t in D.CELL_PARTS) and g.origin == "fira":
+            assert dys[n].path is g.path, n
+
+
+def test_spacing_is_wide(style):
+    _, _, own, _, dys = style
+    assert dys["space"].adv == pytest.approx((own["space"].adv + 2 * C.DYS_TRACK + C.DYS_WORD) * C.DYS_SIZE)
+    assert dys["n"].adv > 1.25 * own["n"].adv
+
+
+def test_few_fallbacks(style):
+    """Letters the wedge would weld are drawn with less growth; plain ones stay rare."""
+    assert sum(v == "plain" for v in D.FELL.values()) < 60, D.FELL
+
+
+def test_build_regular():
+    """End to end: Dyslexic and Dyslexic Mono Regular add no topology defect to the flat base (the dotted zero is meant)."""
+    flat = topology.defects(family._base("Regular", False, False, True))
+    for fam in ("Dyslexic", "DyslexicMono"):
+        gs = family.build(fam, "Regular", False)
+        d = topology.defects(gs)
+        new = {k: sorted(set(v) - set(flat[k]) - {"zero"}) for k, v in d.items() if k != "merged"}
+        assert not any(new.values()), (fam, new)  # nothing the flat base does not have, but the dotted zero
+        if fam == "DyslexicMono":
+            bad = [n for n, g in gs.items() if g.adv != (0 if g.mark else C.MONO_ADV)]
+            assert not bad, bad[:10]

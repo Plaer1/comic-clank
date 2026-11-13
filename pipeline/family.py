@@ -28,7 +28,11 @@ def merge(fira_gs: GlyphSet, latin_gs: GlyphSet) -> GlyphSet:
 @lru_cache(maxsize=None)
 def _base(weight: str, is_italic: bool, dys: bool, flat: bool = False) -> GlyphSet:
     """Shared by families with the same dynamics strength (Sans/Serif/Mono; Dyslexic/DyslexicMono).
-    flat=True: dynamics off (s=0), the monoline base the Slab families start from."""
+    flat=True: dynamics off (s=0), the monoline base the Slab families start from.
+    dys=True: the Dyslexic families draw their own strokes on the flat bases (dyslexic.dyslexify),
+    so their base is the flat one."""
+    if dys and not flat:
+        return _base(weight, is_italic, False, True)
     s = 0.0 if flat else (C.DYS_DYNAMICS if dys else C.SANS_DYNAMICS)
     emb = (C.DYS_EMBOLDEN if dys else C.SANS_EMBOLDEN)[weight]
     latin = sans.latin_core(weight, is_italic, s, emb)
@@ -47,9 +51,10 @@ def build(family: str, weight: str, is_italic: bool) -> GlyphSet:
         gs = features.features_for(gs, family, "Bold", is_italic)
         gs.fea += eye.fea(gs)
         return proportional.add_homoglyph_kerning(gs)
-    gs = _base(weight, is_italic, f["dyslexic"])
     if f["dyslexic"]:
-        gs = dyslexic.dyslexify(gs, weight, is_italic)
+        gs = dyslexic.dyslexify(lambda w: _base(w, is_italic, False, True), weight, is_italic)
+    else:
+        gs = _base(weight, is_italic, False)
     if f["mono"]:
         if f["serif"]:  # slabs first, so the cell fit condenses them with the letter: every advance stays 600
             gs = serif.serifize(gs, weight, is_italic)

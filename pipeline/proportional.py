@@ -40,7 +40,7 @@ from fontTools.pens.basePen import BasePen
 from pathops import PathOpsError
 
 from . import comicify, compose, config as C, features, topology
-from .geom import Path, bounds, clean, embolden, intersect, is_empty, rect, remap, translate, union
+from .geom import Path, bounds, clean, embolden, intersect, is_empty, rect, remap, thin, translate, union
 from .glyphs import GlyphSet
 from .sans import ink
 
@@ -508,6 +508,7 @@ def calt_parts(n, calt):
 
 
 def proportionalize(gs, family):
+    dys = C.FAMILIES[family]["dyslexic"]
     italic = compose._is_italic(gs)
     tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
     sp = Spacing(gs, tan)
@@ -529,6 +530,18 @@ def proportionalize(gs, family):
         if abs(f - 1) < 1e-3:
             return q
         want = topology.of_path(q)
+        if dys:
+            # The Dyslexic stroke is a wedge with flat feet and tucked joins: the sideways erosion
+            # scallops it (Ю Ж). Scale plainly, then take the stems' gain off all round, in part.
+            r = remap(q, lambda x, y: (ox + (x - ox) * f, y))
+            for k in (0.3, 0.15):
+                try:
+                    t = thin(r, k * (f - 1) * sp.stem)
+                except PathOpsError:
+                    continue
+                if topology.of_path(t) == want:
+                    return t
+            return r
         for k in (1, 0.75, 0.5, 0.25, 0):
             r = hscale(q, f, sp.stem * k, ox)
             if topology.of_path(r) == want:

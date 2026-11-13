@@ -36,7 +36,19 @@ SANS_DYNAMICS = 0.25
 # Dyslexic: base embolden 8.5 at Regular, full dynamics.
 DYS_EMBOLDEN = {w: 8.5 * NEUE_STEM[w] / NEUE_STEM["Regular"] for w in NEUE_STEM}
 DYS_DYNAMICS = 1.0
-DYS_XH = 545  # x-height at dynamics strength 1.0
+DYS_XH = 545  # x-height of the retired s=1 core (sans.latin_core / comicify at s >= 1; the eye script reads it)
+
+# Comic Clank Dyslexic (owner-approved 2026-11-13; drawn by pipeline/dyslexic.py from the flat bases).
+DYS_SIZE = 1.05   # the design is drawn at x-height DYS_HEIGHT / DYS_SIZE, then scaled
+DYS_HEIGHT = 530  # x-height of the finished letters: the same as Sans, so the families mix
+# Stroke wedge per weight, before DYS_SIZE: (stem at the x-height, stem at the baseline). The top
+# stems are the Sans stems / DYS_SIZE, so a Dyslexic weight matches its Sans weight at the top.
+DYS_STEMS = {"Light": (50.0, 92.5), "Regular": (73.0, 135.0), "Medium": (86.0, 159.0),
+             "SemiBold": (99.0, 180.0), "Bold": (112.0, 196.0)}
+# Flat base each weight is grown from (lighter, so the wedge has room to grow into).
+DYS_SRC = {"Light": "Light", "Regular": "Light", "Medium": "Regular", "SemiBold": "Medium", "Bold": "SemiBold"}
+DYS_TRACK = 46.8  # extra sidebearing per side, before DYS_SIZE
+DYS_WORD = 280.0  # extra word space, before DYS_SIZE
 
 WEIGHTS = {
     # name: (OS/2 usWeightClass)
@@ -54,14 +66,15 @@ def stem(weight: str, dyslexic: bool = False, flat: bool = False) -> float:
     flat=True: the dynamics-off core the Slab families start from (Bold 106.7)."""
     if flat:
         return NEUE_STEM[weight] + 2 * SANS_EMBOLDEN[weight]
-    if dyslexic:
-        return NEUE_STEM[weight] + 2 * (DYS_EMBOLDEN[weight] + 4)
+    if dyslexic:  # mid x-height stem of the wedge (Regular 104)
+        top, foot = DYS_STEMS[weight]
+        return (top + (foot - top) * 0.5 ** 1.25) * DYS_SIZE
     return NEUE_STEM[weight] * (1 + 2 * BASE["emb"] / NEUE_STEM["Regular"])
 
 
 def xh(dyslexic: bool = False) -> float:
     """Lowercase x-height of the finished letters."""
-    return DYS_XH if dyslexic else BASE["xh"]
+    return DYS_HEIGHT if dyslexic else BASE["xh"]
 
 
 FAMILIES = {
