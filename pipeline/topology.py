@@ -59,11 +59,24 @@ def reference():
     return ref
 
 
+@lru_cache(maxsize=None)
+def also_ok():
+    """codepoint -> topologies Neue's other masters draw. Bold closes the bowl of @; the italics
+    detach the comma of uni021A. A glyph that matches any upstream master is not a defect."""
+    ok = {}
+    for style in ("Light", "Bold", "Italic", "LightItalic", "BoldItalic"):
+        for u, (_, t) in of_font(TTFont(C.NEUE_DIR / f"ComicNeue-{style}.otf")).items():
+            ok.setdefault(u, set()).add(t)
+    return ok
+
+
 def compare(found):
     """found: codepoint -> (glyph name, (pieces, holes)). Returns {kind: [glyph names]}."""
-    ref, out = reference(), {k: [] for k in KINDS}
+    ref, out = reference(), {k: [] for k in KINDS}  # also_ok() below
     for u, (name, (pieces, holes)) in sorted(found.items()):
         if u not in ref or any(a <= u <= b for a, b in EXEMPT):
+            continue
+        if (pieces, holes) in also_ok().get(u, ()):
             continue
         rp, rh = ref[u]
         for kind, bad in zip(KINDS, (holes < rh, holes > rh, pieces > rp, pieces < rp)):
