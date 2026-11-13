@@ -7,6 +7,7 @@ Contract:
     blocks, braille, powerline) keep 600.
   add_homoglyph_kerning(gs) -> GlyphSet     (run AFTER features_for: Neue kern groups
     and pairs extended to the Greek/Cyrillic homoglyphs, which share Latin outlines)
+    It also adds clearance_kerning: positive pairs where two letters crowd (г + у).
 
 Rules (notes: .clanker/robonotes/comic-clank/s4-proportional.md):
   - Spacing: per side, sb = B + K * mean(min(depth(y), c)) over N scanlines of a band
@@ -38,7 +39,7 @@ from collections import Counter
 from fontTools.pens.basePen import BasePen
 from pathops import PathOpsError
 
-from . import comicify, compose, config as C, features
+from . import comicify, compose, config as C, features, topology
 from .geom import Path, bounds, clean, embolden, intersect, is_empty, rect, remap, translate, union
 from .glyphs import GlyphSet
 from .sans import ink
@@ -522,10 +523,21 @@ def proportionalize(gs, family):
     def parts_of(n):  # encoded glyphs (Alpha <- Alphatonos in Greek caps calt) keep their own width
         return None if gs[n].unicodes else calt_parts(n, calt)
 
+    def widen(q, f, ox):
+        """hscale that keeps the pieces and holes: the stem compensation erodes, and thin joints
+        (Bold ӝ, Ѭ) snap. Compensate less until the topology holds (0 = plain x-scale)."""
+        if abs(f - 1) < 1e-3:
+            return q
+        want = topology.of_path(q)
+        for k in (1, 0.75, 0.5, 0.25, 0):
+            r = hscale(q, f, sp.stem * k, ox)
+            if topology.of_path(r) == want:
+                break
+        return r
+
     def apply(g, t):
         f, ox, dx, adv = t
-        q = sp.up(g.path)
-        q = translate(hscale(q, f, sp.stem, ox), dx)
+        q = translate(widen(sp.up(g.path), f, ox), dx)
         return g.with_(path=sp.down(q), adv=adv)
 
     def autospace(n, g, k=None):
@@ -539,7 +551,7 @@ def proportionalize(gs, family):
             target = k * (rrx - rlx)
             if rx - lx < 0.95 * target:
                 f, ox = min(1.8, (target - sp.stem) / (rx - lx - sp.stem)), lx
-                q = hscale(q, f, sp.stem, ox)
+                q = widen(q, f, ox)
         s = sp.sbs(q, case)
         if s is None:
             return None
@@ -626,9 +638,11 @@ def proportionalize(gs, family):
     for n, g in gs.items():  # accented forms of a copied base (Ќ, ί, ΐ): Latin base + their own marks
         if len(g.unicodes) != 1 or parts_of(n) is not None or g.origin not in ("fira", "built"):
             continue
-        ch = ud.normalize("NFD", chr(g.unicodes[0]))[0]
+        nfd = ud.normalize("NFD", chr(g.unicodes[0]))
+        ch = nfd[0]
         b = cm.get(ord(ch))
-        if ch not in HOMOGLYPHS or b is None or b == n or gs[b].origin != "fira" or out[b].path is gs[b].path:
+        # len 1: a singleton (U+1FBE prosgegrammeni -> ι) is its own drawing, not ι plus a mark
+        if len(nfd) < 2 or ch not in HOMOGLYPHS or b is None or b == n or gs[b].origin != "fira" or out[b].path is gs[b].path:
             continue
         try:
             fb, lb = sp.up(gs[b].path), sp.up(out[b].path)
@@ -731,7 +745,96 @@ def add_homoglyph_kerning(gs):
         for a in ls:
             for b in rs:
                 out.kerning.setdefault((a, b), v)
+    kerning, groups = clearance_kerning(out)
+    out.kerning.update(kerning)
+    out.groups.update(groups)
     return out
+
+
+KERN_BELOW = 0.25  # x stem: letters closer than this in the top zone get kerned (г + у touched) ...
+KERN_CLEAR = 0.4   # ... apart to this. Ordinary pairs keep 0.35 or more (2 x CLEAR) and are left alone.
+KERN_STEP = 10     # scanline pitch
+KERN_ZONE = 0.4    # top share of the x-height / cap height that is measured
+KERN_TOP = 40      # above the x-height / cap height: flared tops, overshoot
+# Latin + Latin is Comic Neue's own spacing and kerning (its r + y touch by design): left alone.
+KERN_SCRIPTS = ("CYRILLIC", "GREEK")
+
+
+def _script(g):
+    """CYRILLIC / GREEK for an upper- or lowercase letter, else None."""
+    if not g.unicodes or g.mark or ud.category(chr(g.unicodes[0])) not in ("Lu", "Ll"):
+        return None
+    s = ud.name(chr(g.unicodes[0]), "").split(" ")[0]
+    return s if s in KERN_SCRIPTS else None
+
+
+def clearance_kerning(gs, below=KERN_BELOW, clear=KERN_CLEAR):
+    """(kerning, groups) to add: positive kerning for letter pairs of one script whose inks come
+    closer than below x stem on some scanline at their current spacing (advance + kerning): an
+    arm over empty space followed by a diagonal leaning into it (г т + у), two flared diagonal
+    tips (х + у). The value opens the pair to clear x stem; nothing is ever tightened.
+    Measured where arms and tips are, the top KERN_ZONE of the bodies: of the x-height if either
+    letter is lowercase, else of the cap height (feet, tails, accents and ascenders are not this
+    rule's business). Not lowercase + capital, and not before a Greek capital with a breathing
+    or tonos at its left (word-initial forms). The right letter's edge is taken over +-1
+    scanline, so an arm just above a tip counts too.
+    Sides are the existing kern groups where a glyph is in one (its Latin twins then follow);
+    other glyphs share a new group per base letter (г ѓ, у's accented forms) and per equal edge
+    in the zone (г ӷ)."""
+    stem = max(b - a for a, b in runs(gs["l"].path, [0.65 * C.XH])[0])
+    xh, cap = gs["x"].bounds[3], gs["H"].bounds[3]
+    ys = list(range(int((1 - KERN_ZONE) * xh), int(cap) + KERN_TOP, KERN_STEP))
+    zones = [slice(sum(y < (1 - KERN_ZONE) * t for y in ys), sum(y < t + KERN_TOP for y in ys)) for t in (xh, cap)]
+    side = {("kern1" in k, m): k for k, ms in gs.groups.items() for m in ms}
+    inf = 1e9
+    left, right = {}, {}  # key -> [scripts, sidebearing per scanline (worst member), members, lowercase]
+    for n, g in gs.items():
+        s = _script(g)
+        if not s or is_empty(g.path):
+            continue
+        rr = runs(g.path, ys)
+        lsb = [r[0][0] if r else inf for r in rr]
+        lsb = [min(lsb[max(i - 1, 0):i + 2]) for i in range(len(lsb))]
+        ch = chr(g.unicodes[0])
+        lead = s == "GREEK" and ch.isupper() and len(ud.normalize("NFD", ch)) > 1
+        for first, store, prof in ((True, left, [g.adv - r[-1][1] if r else inf for r in rr]),
+                                   (False, right, lsb))[:1 if lead else 2]:
+            key = side.get((first, n)) or (ch.islower(), ud.normalize("NFD", ch)[0])  # group, else base letter
+            e = store.setdefault(key, [set(), prof, [], False])
+            e[0].add(s)
+            e[1] = [min(a, b) for a, b in zip(e[1], prof)]
+            e[2].append(n)
+            e[3] |= ch.islower()
+    groups = {}
+    for store, kind in ((left, "kern1"), (right, "kern2")):
+        shapes = {}
+        for key in [k for k in store if not isinstance(k, str)]:  # base-letter classes: merge equal edges, name
+            e = store.pop(key)
+            o = shapes.setdefault((key[0], *(round(v) for v in e[1])), e)
+            if o is not e:
+                o[0] |= e[0]
+                o[2] += e[2]
+        for e in shapes.values():
+            name = e[2][0] if len(e[2]) == 1 else f"@public.{kind}.cc_{e[2][0]}"
+            if len(e[2]) > 1:
+                groups[name] = e[2]
+            store[name] = e
+        for e in store.values():  # per zone: (profile, its minimum)
+            e[1] = [(e[1][z], min(e[1][z])) for z in zones]
+    kv, out = kern(gs), {}
+    for lk, (ls, lp, ln, llow) in left.items():
+        for rk, (rs, rp, rn, rlow) in right.items():
+            if not ls & rs or (llow and not rlow):
+                continue
+            z = not (llow or rlow)
+            k0 = kv(ln[0], rn[0])
+            if lp[z][1] + rp[z][1] + k0 >= below * stem:
+                continue
+            gap = min(a + b for a, b in zip(lp[z][0], rp[z][0])) + k0
+            if gap < below * stem:
+                out[(lk, rk)] = math.ceil(k0 + clear * stem - gap)
+    used = {k for pair in out for k in pair}
+    return out, {k: v for k, v in groups.items() if k in used}
 
 
 # ---------- self-check + proofs: uv run python -m pipeline.proportional ----------

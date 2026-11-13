@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from pipeline import config as C, family, features, proportional as P  # noqa: E402
+from pipeline import config as C, family, features, proportional as P, topology  # noqa: E402
 
 WIDE = "ШЩЖЮЫЉЊшщжюыљњ"
 
@@ -235,3 +235,41 @@ def test_guard_falls_back(monkeypatch):
     monkeypatch.setattr(P, "_map_cells", boom)
     q = P.map_cells(p, [0, 600], [0, 300], 77)     # bare remap instead of raising
     assert q.bounds[2] == pytest.approx(p.bounds[2] / 2, abs=1)
+
+
+# ---------- owner calls 2026-11-13: clearance kerning, iota subscript, topology ----------
+
+@pytest.mark.parametrize("it", [False, True])
+def test_arm_diagonal_kerning(it):
+    """г т + у: the arm met the flare of у. Positive kerning restores KERN_CLEAR; ordinary pairs get none."""
+    gs = sans(it)
+    kv, cm, stem = P.kern(gs), gs.by_unicode(), C.stem("Regular")
+    for a, b in ["гу", "ту"]:
+        k = kv(cm[ord(a)], cm[ord(b)])
+        assert k > 0 and min_gap(gs, a, b) + k >= 0.35 * stem, (a, b, k)
+    for a, b in ["но", "ни", "пп", "ол", "nn", "ηο"]:
+        assert kv(cm[ord(a)], cm[ord(b)]) == 0, (a, b)
+    pre = features.features_for(P.proportionalize(family._base("Regular", it, False), "Sans"), "Sans", "Regular", it)
+    added, new_groups = P.clearance_kerning(pre)
+    old, members = P.kern(pre), {**pre.groups, **new_groups}
+    for (l, r), v in added.items():                          # never tightens
+        assert v > old(*(members[k][0] if k.startswith("@") else k for k in (l, r))), (l, r)
+    assert 20 < len(added) < 400, len(added)
+    assert not P.clearance_kerning(gs)[0]                    # nothing left below the clearance
+
+
+def test_mono_has_no_kerning():
+    assert not family.build("Mono", "Regular", False).kerning
+
+
+def test_iota_subscript_is_one_piece():
+    """U+1FBE decomposes to ι alone: it was taken for an accented ι and got a Latin ı drawn over it."""
+    assert topology.of_path(sans()["uni1FBE"].path) == (1, 0)
+
+
+@pytest.mark.parametrize("w", ["Regular", "Bold"])
+def test_stage_adds_no_topology_defects(w):
+    base = family._base(w, False, False)
+    before, after = topology.defects(base), topology.defects(P.proportionalize(base, "Sans"))
+    new = {k: sorted(set(after[k]) - set(before[k])) for k in topology.KINDS if k != "merged"}
+    assert not any(new.values()), new
