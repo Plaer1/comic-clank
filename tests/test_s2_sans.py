@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # no package config; same as scripts/build.py
 
-from pipeline import compose, config as C, family, glyphs, sans
+from pipeline import compose, config as C, family, glyphs, sans, topology
 from pipeline.geom import intersect, rect, remap, stem_widths
 
 STYLES = [(w, it, dys) for w in C.WEIGHTS for it in (False, True) for dys in (False, True)]
@@ -197,3 +197,13 @@ def test_neighbours_dont_collide(w, it):
         gaps = [gs[a].adv - ea[1] + eb[0] for y in range(-200, 800, 8)
                 if (ea := _edges(gs[a].path, y)) and (eb := _edges(gs[b].path, y))]
         assert min(gaps) >= 0.35 * stem, (a + b, min(gaps))
+
+
+UPSTREAM = {"at"}  # Neue Bold's own @ closes the bowl of its a; Regular's (the reference) is open
+
+
+@pytest.mark.parametrize("w", ["Regular", "Bold"])
+def test_no_topology_defects(w):
+    """No filled counter (Bold % ® ¼ ¾), no new hole (Bold ¶), no glyph broken apart."""
+    d = topology.defects(core(w))
+    assert {k: sorted(set(v) - UPSTREAM) for k, v in d.items() if k != "merged"} == {k: [] for k in topology.KINDS[:3]}

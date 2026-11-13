@@ -20,6 +20,7 @@ Per glyph, in order (italics: everything but the embolden runs unslanted):
   4. level(): vertical compensation. Emboldening pushes bottoms down and tops up; a
      piecewise y map puts them back, so heights don't grow with weight.
   5. bottoms, then tops: sideways growth only (dynamics.cone / side_growth / top_flare).
+     Damped (half, quarter, none) for a glyph whose pieces or counters it would change.
   Every ink-adding step is guarded (area, winding, cover); if pathops fails twice the
   same profile is drawn by sideways(), which moves edges directly and needs no unions.
   Spacing: glyphs shift right by embolden + tracking and the advance grows by twice that,
@@ -36,11 +37,66 @@ from pathops import PathOpsError
 
 from . import config as C
 from . import glyphs
-from .dynamics import components, side_growth, top_amounts, top_flare
+from .dynamics import side_growth, top_amounts, top_flare
 from .geom import Path, bounds, clean, copy, difference, embolden, intersect, is_empty, rect, remap, thin, translate, union
 
 FAR = 5000
 HOLE_CAP = 13  # inward growth cap; only the heaviest emboldens (Dyslexic Bold, ~17) exceed it; keeps e's eye open
+HOLE_MIN = 0.25  # x stem: narrowest counter an embolden may leave (4's eye in ¼, the R in ®)
+HOLE_KEEP = 0.6  # bottoms + tops must leave this share of the counter area, else they are damped
+DUST = 30        # units^2: specks below this are not pieces or holes (same as topology.DUST)
+
+
+def _path(c):
+    q = Path()
+    c.draw(q.getPen())
+    return q
+
+
+def components(p):
+    """Connected ink groups: each outer contour with its own holes. A hole goes to the
+    smallest outer that really contains it. (dynamics.components goes by bounds: the slash
+    of % got both rings' holes and the ring of ® got the R's counter, and those stray
+    holes filled the real counters as soon as the groups moved apart.)"""
+    cs = list(clean(p).contours)
+    if not cs:
+        return []
+    cw = max(cs, key=lambda c: abs(c.area)).clockwise
+    outers = sorted((c for c in cs if c.clockwise == cw), key=lambda c: abs(c.area))
+    solid = [_path(c) for c in outers]
+    out = [_path(c) for c in outers]
+    for h in cs:
+        if h.clockwise == cw:
+            continue
+        hp, hb = _path(h), h.bounds
+        for c, fill, comp in zip(outers, solid, out):  # smallest first
+            b = c.bounds
+            if hb[0] >= b[0] and hb[1] >= b[1] and hb[2] <= b[2] and hb[3] <= b[3] and (
+                    len(outers) == 1 or abs(intersect(hp, fill).area) > 0.5 * abs(h.area)):
+                comp.addPath(hp)
+                break
+    return out
+
+
+def shape(p):
+    """(ink pieces, holes, hole area) of a clean path, ignoring dust."""
+    cs = [c for c in p.contours if abs(c.area) >= DUST]
+    if not cs:
+        return 0, 0, 0.0
+    cw = max(cs, key=lambda c: abs(c.area)).clockwise
+    hs = [abs(c.area) for c in cs if c.clockwise != cw]
+    return len(cs) - len(hs), len(hs), sum(hs)
+
+
+def flare(p, s, xh, r, stem):
+    """dynamics.top_flare, one real ink group at a time (see components)."""
+    comps = components(p)
+    if len(comps) < 2:
+        return top_flare(p, s, xh, r, stem)
+    out = p
+    for comp in comps:
+        out = union(out, top_flare(comp, s, xh, r, stem))
+    return out
 
 
 def xh_for(s):
@@ -371,18 +427,28 @@ def counters(p):
     return difference(clean(fill), p)
 
 
-def keep_counters(bold, p, base):
-    """Cap inward growth into counters at HOLE_CAP, so a heavy embolden can't choke e's eye."""
-    if base <= HOLE_CAP:
-        return bold
-    h = counters(p)
-    return bold if is_empty(h) else difference(bold, thin(h, HOLE_CAP))
+def keep_counters(bold, p, base, min_w=0.0):
+    """Cap inward growth into counters at HOLE_CAP, so a heavy embolden can't choke e's eye.
+    A counter that would end up narrower than min_w takes less growth (half, a quarter,
+    none) until it stays that wide; one that was narrower to begin with is kept as drawn."""
+    cap = min(base, HOLE_CAP)
+    out = bold
+    for h in components(counters(p)):
+        t = cap
+        for m in (1.0, 0.5, 0.25, 0.0):
+            t = cap * m
+            if not t or abs(thin(h, t + min_w / 2).area) >= DUST:
+                break
+        if t < base:
+            out = difference(out, thin(h, t))
+    return out
 
 
 # skia boolean/stroke ops occasionally drop contours (an `s` lost its top half in comicify).
 GUARD_FAILS = Counter()  # step -> glyphs kept un-grown after a failed retry
 GUARD_RETRIES = Counter()  # step -> glyphs fixed by the retry
 GUARD_FALLBACKS = Counter()  # step -> glyphs drawn by the union-free fallback
+DAMPED = Counter()  # growth factor -> glyphs (1.0 = full bottoms and tops, 0.0 = none)
 
 
 def ink(p):
@@ -423,7 +489,7 @@ def grow_guarded(step, p, tag, fallback=None):
     return p
 
 
-def _glyph(g, s, base, track, r, xh, tan, stem):
+def _glyph(g, s, base, track, r, xh, tan, stem, ref):
     if is_empty(g.path):
         return g.with_(adv=0) if g.mark else g.with_(adv=g.adv + 2 * (base + track) if g.adv else 0)
     slant = (lambda q: remap(q, lambda x, y: (x + y * tan, y))) if tan else (lambda q: q)
@@ -436,13 +502,22 @@ def _glyph(g, s, base, track, r, xh, tan, stem):
         up = taller_x(up, xh)
     _, y0, _, y1 = bounds(up)
     p = slant(up)
-    p = unslant(grow_guarded(lambda q: keep_counters(embolden(q, base), q, base), p, "embolden"))
+    p = unslant(grow_guarded(lambda q: keep_counters(embolden(q, base), q, base, HOLE_MIN * stem), p, "embolden"))
     if s > 0:
-        p = level(p, y0, y1, base, xh if kind == "x" else C.CAP)
-        knots = bottom_profile(s, xh, r)
-        p = grow_guarded(lambda q: side_growth(q, knots), p, "bottom", lambda q: smooth_bottom(q, knots))
-        ts = C.top_s(s)
-        p = grow_guarded(lambda q: top_flare(q, ts, xh, r, stem), p, "top", lambda q: smooth_top(q, ts, xh, r, stem))
+        p = clean(level(p, y0, y1, base, xh if kind == "x" else C.CAP))
+        ts, (n0, h0, a0) = C.top_s(s), shape(p)
+        for m in (1.0, 0.5, 0.25):  # damp the sideways growth where it would fill a counter or close a gap (Bold % ¶)
+            knots = bottom_profile(s, xh, r * m)
+            q = grow_guarded(lambda q: side_growth(q, knots), p, "bottom", lambda q: smooth_bottom(q, knots))
+            q = clean(grow_guarded(lambda q: flare(q, ts, xh, r * m, stem), q, "top", lambda q: smooth_top(q, ts, xh, r * m, stem)))
+            n, h, a = shape(q)
+            # the Regular upright master is what a glyph should be: growth may also mend toward it (Medium Italic eth)
+            if ((n, h) == (n0, h0) or (n, h) == shape(clean(ref[g.name].path))[:2]) and a >= HOLE_KEEP * a0:
+                p = q
+                DAMPED[m] += 1
+                break
+        else:
+            DAMPED[0.0] += 1
     if g.mark:
         return g.with_(path=slant(p), adv=0)
     # Spacing is set on the emboldened body: Neue's sidebearings + track on both sides.
@@ -460,4 +535,5 @@ def latin_core(weight, italic, s, emb):
     else:
         base, track = emb, 0.0
     xh, stem = xh_for(s), C.NEUE_STEM[weight] + 2 * base
-    return glyphs.neue(weight, italic).mapped(lambda g: _glyph(g, s, base, track, r, xh, tan, stem))
+    ref = glyphs.neue("Regular", False)
+    return glyphs.neue(weight, italic).mapped(lambda g: _glyph(g, s, base, track, r, xh, tan, stem, ref))
