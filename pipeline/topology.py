@@ -61,11 +61,15 @@ def reference():
 
 @lru_cache(maxsize=None)
 def also_ok():
-    """codepoint -> topologies Neue's other masters draw. Bold closes the bowl of @; the italics
+    """codepoint -> topologies the other upstream masters draw. Bold closes the bowl of @; the italics
     detach the comma of uni021A. A glyph that matches any upstream master is not a defect."""
     ok = {}
     for style in ("Light", "Bold", "Italic", "LightItalic", "BoldItalic"):
         for u, (_, t) in of_font(TTFont(C.NEUE_DIR / f"ComicNeue-{style}.otf")).items():
+            ok.setdefault(u, set()).add(t)
+    # Fira's own shapes at the ends of its weight range (Bold closes a pocket in uni22AE)
+    for wght in (300, 700):
+        for u, (_, t) in of_font(instantiateVariableFont(TTFont(C.FIRA_VF), {"wght": wght})).items():
             ok.setdefault(u, set()).add(t)
     return ok
 

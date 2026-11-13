@@ -48,6 +48,8 @@ def hint(otf, ttf):
     font = TTFont(ttf)
     font["head"].flags |= 1 << 3  # hinted TrueType: round ppem to integers (OpenType spec recommendation)
     font.save(ttf)
+    font.flavor = "woff2"  # web copy of the hinted TTF (owner: ship WOFF2 as well)
+    font.save(ttf.with_suffix(".woff2"))
 
 
 def build_style(args):
@@ -57,7 +59,7 @@ def build_style(args):
         stem = C.file_stem(fam, weight, italic)
         otf, ttf = FONT_DIR / fam / f"{stem}.otf", FONT_DIR / fam / f"{stem}.ttf"
         if resume and otf.exists() and ttf.exists():  # hinting is the last step: fpgm marks a finished font
-            if b"fpgm" not in ttf.read_bytes()[:4096]:
+            if b"fpgm" not in ttf.read_bytes()[:4096] or not ttf.with_suffix(".woff2").exists():
                 hint(otf, ttf)
             done.append(stem)
             continue
