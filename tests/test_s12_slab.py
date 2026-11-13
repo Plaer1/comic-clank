@@ -136,12 +136,19 @@ def test_italic_slant_kept():
         assert abs(I.slant_deg(g_of(gs, ch).path) + C.ITALIC_ANGLE) < 1.0, ch
 
 
-def test_no_topology_defects_added():
-    """Slab Serif Bold: slabs and the heavy transform fill no counter and break no letter; the
-    pockets they still add are a few rare glyphs, none in ASCII (K h k m s w @ had them)."""
-    was, now = topology.defects(base()), topology.defects(bare("SlabSerif", "Bold"))
-    added = {k: set(now[k]) - set(was[k]) for k in topology.KINDS[:3]}
-    assert not added["FILLED COUNTER"], added
-    assert added["BROKE APART"] <= {"uni1FBE"}, added  # from proportionalize, not this stage
-    ascii_names = {n for n, g in base().items() if any(u < 0x80 for u in g.unicodes)} | {"germandbls", "section"}
-    assert not added["NEW HOLE"] & ascii_names and len(added["NEW HOLE"]) <= 12, added
+@pytest.mark.parametrize("fam,w,it", [("SlabSerif", "Bold", False), ("Slab", "Bold", True), ("Slab", "Regular", False)])
+def test_no_topology_defects_added(fam, w, it):
+    """Slabs and the heavy transform add no pocket, fill no counter and break no letter.
+    (BROKE APART uni1FBE comes from proportionalize, which slabify runs first.)"""
+    was, now = topology.defects(base(it)), topology.defects(bare(fam, w, it))
+    added = {k: sorted(set(now[k]) - set(was[k]) - {"uni1FBE"}) for k in topology.KINDS[:3]}
+    assert not any(added.values()), added
+
+
+def test_narrow_gaps_stay_open():
+    """s, section, germandbls, superior three and at keep their white in one piece with the
+    outside at the heaviest weight: no pocket, nothing fused shut."""
+    for w, it in (("Bold", False), ("Bold", True)):
+        gs = bare("Slab", w, it)
+        for ch in "s§ß³@":
+            assert topology.of_path(g_of(gs, ch).path)[1] <= topology.of_path(g_of(base(it), ch).path)[1], (w, it, ch)

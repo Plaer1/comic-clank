@@ -134,7 +134,8 @@ class Slabber:
             if not self.flat and L == self.levels[0][0]:
                 past = L - 0.15 * S            # baseline: Q's tail dips below it and is no foot
             elif not self.flat and is_top:
-                past = L + 14                  # units: t's top sits ~18 off the cap and ascender lines
+                # units: t's top sits ~18 off the cap and ascender lines; k's arm ends ~20 over the x line
+                past = L + (24 if L == self.levels[2][0] else 14)
             for x0, x1 in _runs(p, yp - 2, yp + 2):
                 w = x1 - x0
                 if w < 0.6 * S:
@@ -219,11 +220,15 @@ class Slabber:
         else:
             end = _end(p, x0, x1, yp, past, sgn)
             # Past the level, or short of it: t's top sits between cap and ascender and gets no flag.
-            if end is None or (sgn < 0 and L - end > 12):  # units, not stems: Fira's heights sit ~7 off Neue's
+            # Bottoms get more room (q j eng end ~15 above p), but the ticks of Cyrillic De, Tse,
+            # Shcha stop ~50 short of the descender line and are no feet.
+            if end is None or (L - end) * -sgn > (12 if sgn < 0 else 40):  # units, not stems: Fira's heights sit ~7 off Neue's
                 return none
-            # A hook (f's top, in Bold) keeps going sideways at the tip.
+            # A hook (f's top, in Bold) keeps going sideways at the tip. (At the x line this is asked
+            # of verticals only, below: the tip of k's arm sits to the side of where it was half a stem back.)
             yt = L + sgn * 0.15 * S
-            if any(a < x1 and b > x0 and (a < x0 - 0.25 * S or b > x1 + 0.1 * S) for a, b in _runs(p, yt - 2, yt + 2)):
+            hook = any(a < x1 and b > x0 and (a < x0 - 0.25 * S or b > x1 + 0.1 * S) for a, b in _runs(p, yt - 2, yt + 2))
+            if hook and L != self.levels[2][0]:
                 return none
         if not self.flat:  # rows half a stem apart can step over the slit under a Bold i/j dot
             far = yp + sgn * 2.5 * S
@@ -231,7 +236,8 @@ class Slabber:
             if not any(c.bounds[0] < x1 and c.bounds[2] > x0 and c.bounds[1] <= lo + 3 and c.bounds[3] >= hi - 3
                        for c in intersect(p, rect(x0 - 3 * S, lo, x1 + 3 * S, hi)).contours):
                 return none
-        cur, thin = (x0, x1), (x0, x1)
+        cur = thin = (x0, x1)
+        whole = [cur, cur]
         for k in range(1, 6):  # follow the stroke 2.5 stems inward
             y = yp + sgn * k * 0.5 * S
             near = [r for r in _runs(p, y - 2, y + 2, cur[0] - 0.3 * S, cur[1] + 0.3 * S)
@@ -243,7 +249,20 @@ class Slabber:
                 return none
             if not self.flat and sum(min(b, x1) - max(a, x0) > 0.3 * S for a, b in near) > 1:
                 return none                           # a lean-in apex: both arms sit under the end
-            cur = min(near, key=lambda r: abs(r[0] + r[1] - 2 * cx))
+            prev, cur = cur, min(near, key=lambda r: abs(r[0] + r[1] - 2 * cx))
+            # the whole run there (the search window clips it), and how far each of its edges
+            # is from where the stroke's own lean would put it
+            whole.append(next((r for r in _runs(p, y - 2, y + 2) if r[0] <= cur[1] and r[1] >= cur[0]), cur))
+            off = [abs(whole[-1][i] - (2 * whole[-2][i] - whole[-3][i])) for i in (0, 1)]
+            if not self.flat and k >= 3 and L != self.levels[1][0] and whole[-1][1] - whole[-1][0] > 1.4 * self.E \
+                    and min(off) < 0.35 * S < 0.5 * S < max(off) and min(abs(prev[0] - x0), abs(prev[1] - x1)) >= 0.1 * S \
+                    and not self._lying(whole[-2], (x0, x1), k - 1):
+                # A diagonal has run into another stroke from the side (Bold k's leg and arm meet
+                # the stem a stem and a half in): it was whole up to the join, which is as far as
+                # it goes. (Not sooner: the tip of O-slash's bar is out of the bowl by less. Not at
+                # the descender line: a cedilla runs up into its letter. Not a lying stroke: the
+                # flag of Cyrillic be. Those are followed on as before.)
+                return "diagonal", thin
             if k == 3:
                 mid = cur
             if k == 2:
@@ -256,7 +275,16 @@ class Slabber:
             vertical = abs((mid[0] + mid[1]) - (x0 + x1)) / 2 < 0.15 * S
         else:  # past the flare (steps 2 to 4) a vertical stem keeps an edge still; a diagonal moves both
             vertical = min(abs(far4[0] - near2[0]), abs(far4[1] - near2[1])) < 0.1 * S
+            if hook and (vertical or self._lying(far4, near2, 2)):
+                return none
+            if vertical and sgn < 0 and end > L + 14:
+                return none                           # only a diagonal may end that far over the x line
         return ("vertical" if vertical else "diagonal"), thin
+
+    def _lying(self, a, b, steps):
+        """Runs a and b, `steps` half-stems apart, belong to a stroke flatter than ~40 degrees
+        (the flag of Cyrillic be): its tip going sideways is a hook, not a diagonal's lean."""
+        return abs((a[0] + a[1]) - (b[0] + b[1])) / 2 > 0.65 * self.S * steps
 
     def _slab(self, p, x0, x1, yp, past, sgn, left=True, right=True, mid=None):
         """Slab on the run [x0, x1], overhanging on the chosen sides, flush with the stem end.

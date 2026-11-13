@@ -32,6 +32,7 @@ import math
 import unicodedata
 
 import pathops
+from fontTools.pens.basePen import BasePen
 
 from . import comicify, config as C, italic as I, proportional, sans, serif, topology
 from .geom import Path, bounds, clean, difference, embolden, intersect, is_empty, rect, remap, thin, translate, union
@@ -40,8 +41,9 @@ BOLD_STEM = C.stem("Bold", flat=True)  # 106.7: the flat Bold core's stem
 PLATEAU = 0.3  # half-width of a ligature cell's plain-glyph plateau, as a share of the cell
 GAP = 28       # white kept between separate pieces of a glyph (or their own gap, if smaller)
 STEPS = 4      # grow-apart resolution
-LEVEL = GAP / 4  # _reopen resolution: a reopened throat is GAP to GAP + 2 LEVEL wide
-CAPS = (sans.HOLE_CAP, 8, 4, 0)  # growth allowed into a narrow gap or counter: the first that keeps it open
+SLOT = 1.25 * GAP  # width of a reopened gap (_reopen)
+TRACE = False  # print what _reopen did with each pocket
+CAPS = (sans.HOLE_CAP, 8, 4, 0)  # growth allowed into a counter: the first that keeps their number
 MERGED = []    # glyphs whose grow-apart failed (plain embolden used; pieces may touch)
 UNGROWN = []   # glyphs the guard kept un-emboldened
 _LINE = comicify._line_map()
@@ -80,16 +82,6 @@ def _try(fn, a0):
     return q if a >= 0.99 * a0 and abs(q.area) <= 1.01 * a else None
 
 
-def _narrow(p, r):
-    """White of p narrower than 2r (morphological closing less p): throats, slits, notches."""
-    return difference(thin(embolden(p, r), r), p)
-
-
-def _solid(p):
-    """p without the specks and hairlines skia leaves behind."""
-    return _join([c for c in proportional.pieces(p) if abs(c.area) >= topology.DUST])
-
-
 def _apart(ps, d, a):
     """Grow pieces in steps, each stopping GAP short of the others (or at its own outline).
     A piece whose step comes back damaged (skia) sits that step out."""
@@ -121,71 +113,327 @@ def _holes(p):
     return [h for h in proportional.pieces(sans.counters(p)) if abs(h.area) >= topology.DUST]
 
 
-def _cut_back(p, zone, d, a, ends):
-    """p less the ink that would leave under GAP of the zone's white after an embolden by d.
-    White of width u is taken c in from each side, for the first level c that leaves under
-    GAP + 2 LEVEL of it; that core, grown by d, is what comes off. Below GAP the core is the
-    white itself, grown further. ends: the core keeps the throat's open ends (reaches further
-    out of a short throat, at the price of a lumpier cut)."""
-    cut, c = Path(), -GAP / 2
-    while c < d:
-        mid = _solid(intersect(_narrow(p, c + GAP / 2 + LEVEL), zone))
-        if c > 0 and not is_empty(mid):
-            mid = _solid(difference(mid, embolden(p, c))) if ends else thin(mid, c)
-        cut = cut if is_empty(mid) else union(cut, _grow(mid, d - min(c, 0), a))
-        c += LEVEL
-    if is_empty(cut):
-        return p
-    q = difference(p, cut)
-    # the levels meet in cusps that leave nubs on the cut edge: take off what an opening removes there
-    nubs = intersect(difference(q, embolden(thin(q, 2 * LEVEL), 2 * LEVEL)), embolden(cut, 2 * LEVEL))
-    return q if is_empty(nubs) else difference(q, nubs)
-
-
-def _reopen(bold, p, d, a, name):
-    """Undo white the embolden closed off: s's terminal reaching the spine, the spiral of @, a
-    slab reaching a diagonal. The ink facing the narrow white around each new pocket is cut
-    back first (_cut_back), so the embolden, still one even offset, leaves GAP there.
-    Counters that filled get smaller caps."""
-    old = sans.counters(p)
-    pockets = lambda q: [h for h in _holes(q) if is_empty(old) or is_empty(intersect(h, old))]
-    new = pockets(bold)
-    if new:
-        near = embolden(_join(new), d)  # reaches the ink all round each pocket
-        zone = _join([w for w in proportional.pieces(_narrow(p, d + GAP)) if abs(w.area) >= topology.DUST
-                      and not is_empty(intersect(w, near))])
-        # skia is touchy here: each way is tried again on a slightly shifted glyph. Last, the cut
-        # is made as deep vertically as sideways (a = 1), which opens a throat's ends wider.
-        tries = ((False, 0, a), (True, 0, a), (False, 0.37, a), (True, 0.37, a), (True, 0, 1))
-        for ends, dx, ca in tries if not is_empty(zone) else ():
-            src, z = (translate(p, dx, dx), translate(zone, dx, dx)) if dx else (p, zone)
-            cut = _try(lambda: _cut_back(src, z, d, ca, ends), 0.7 * sans.ink(p))
-            if cut is None or len(proportional.pieces(cut)) != len(proportional.pieces(p)):
-                continue
-            q = _bold(cut, d, a, name)
-            q = translate(q, -dx, -dx) if dx and q is not None else q
-            if q is not None and len(pockets(q)) < len(new) and len(proportional.pieces(q)) == len(proportional.pieces(bold)):
-                bold, new = q, pockets(q)
-                if not new:
-                    break
-    n = len(_holes(p))
-    for c in CAPS:
-        q = bold if is_empty(old) or d <= c else difference(bold, thin(old, c) if c else old)
-        if len(_holes(q)) >= n:
-            return q
-    return q
-
-
 def _embolden(p, d, a, name):
-    """_bold, with no pocket or slit added and no counter filled (_reopen). Growth into closed
-    counters is capped at sans.HOLE_CAP."""
+    """_bold, with growth into closed counters capped: at sans.HOLE_CAP, or at the first smaller
+    cap that keeps their number (a narrow counter fills at 13, a waisted one splits in two)."""
     bold = _bold(p, d, a, name)
     if bold is None:
         return Path()  # unsound: grow_guarded retries, then keeps the input and counts it
-    a0 = sans.ink(p)
-    fixed = _try(lambda: _reopen(bold, p, d, a, name), a0)
-    # a reopening that cut too much of the glyph away would fail the guard and leave it un-emboldened
-    return fixed if fixed is not None and (fixed is bold or sans._sound(fixed, p, a0)) else bold
+    old, a0 = sans.counters(p), sans.ink(p)
+    if is_empty(old):
+        return bold
+    n, best = len(_holes(p)), None
+    for c in CAPS:
+        q = bold if d <= c else _try(lambda: difference(bold, thin(old, c) if c else old), a0)
+        if q is None:
+            continue
+        best = best or q
+        if sum(1 for h in _holes(q) if not is_empty(intersect(h, old))) == n:
+            return q
+    return best or bold
+
+
+# ---------- reopening white the embolden closed (pure Python on flattened outlines) ----------
+
+class _FlatPen(BasePen):
+    """Collects closed polylines with points at most ~step apart."""
+
+    def __init__(self, step):
+        super().__init__(None)
+        self.step, self.out, self.pts = step, [], None
+
+    def _moveTo(self, p):
+        self._closePath()
+        self.pts = [p]
+
+    def _lineTo(self, b):
+        a = self.pts[-1]
+        n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / self.step + 0.999))
+        self.pts.extend((a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(1, n + 1))
+
+    def _curveToOne(self, b, c, e):
+        ctl = (self.pts[-1], b, c, e)
+        span = sum(math.hypot(q[0] - r[0], q[1] - r[1]) for q, r in zip(ctl, ctl[1:]))
+        n = max(2, int(span / self.step + 0.999))
+        for i in range(1, n + 1):
+            t = i / n
+            u = 1 - t
+            w = (u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t)
+            self.pts.append((sum(k * q[0] for k, q in zip(w, ctl)), sum(k * q[1] for k, q in zip(w, ctl))))
+
+    def _closePath(self):
+        pts, self.pts = self.pts, None
+        if not pts:
+            return
+        if pts[-1] != pts[0]:
+            self.pts = [pts[-1]]
+            self._lineTo(pts[0])
+            pts, self.pts = pts + self.pts[1:], None
+        keep = [q for i, q in enumerate(pts) if i == 0 or math.hypot(q[0] - pts[i - 1][0], q[1] - pts[i - 1][1]) > 1e-6]
+        if len(keep) > 2 and math.hypot(keep[0][0] - keep[-1][0], keep[0][1] - keep[-1][1]) < 1e-6:
+            keep.pop()
+        if len(keep) > 2:
+            self.out.append(keep)
+
+    _endPath = _closePath
+
+
+def _flat_contours(p, step):
+    """Each contour of p as a closed polyline with points at most ~step apart."""
+    pen = _FlatPen(step)
+    p.draw(pen)
+    pen._closePath()
+    return pen.out
+
+
+def _inside(polys, x, y):
+    """Even-odd: is (x, y) inside the polylines taken together?"""
+    odd = False
+    for pts in polys:
+        x0, y0 = pts[-1]
+        for x1, y1 in pts:
+            if (y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
+                odd = not odd
+            x0, y0 = x1, y1
+    return odd
+
+
+def _medial(polys, box, rmax, step):
+    """Middle lines of the white of the outline `polys` where it is under 2 rmax wide, inside
+    `box`: for each outline point the centre of the largest circle that touches it there and
+    holds no other outline point. -> [[(x, y, r), ...]], one list per unbroken stretch, in
+    outline order (so a line runs into each fork, bowl or crotch and back out)."""
+    x0, y0, x1, y1 = box
+    cell = rmax
+    grid = {}
+    for pts in polys:
+        for x, y in pts:
+            if x0 - 2 * rmax <= x <= x1 + 2 * rmax and y0 - 2 * rmax <= y <= y1 + 2 * rmax:
+                grid.setdefault((int(x // cell), int(y // cell)), []).append((x, y))
+
+    def blocked(cx, cy, r):
+        lim = (r - 0.5) ** 2
+        gx, gy = int(cx // cell), int(cy // cell)
+        for i in (gx - 1, gx, gx + 1):
+            for j in (gy - 1, gy, gy + 1):
+                for x, y in grid.get((i, j), ()):
+                    if (x - cx) ** 2 + (y - cy) ** 2 < lim:
+                        return True
+        return False
+
+    chains = []
+    for pts in polys:
+        n = len(pts)
+        # which side is white: step off the outline at a few points and look
+        votes = 0
+        for i in range(0, n, max(1, n // 7)):
+            (ax, ay), (bx, by) = pts[i - 1], pts[(i + 1) % n]
+            L = math.hypot(bx - ax, by - ay) or 1.0
+            nx, ny = (ay - by) / L, (bx - ax) / L
+            votes += -1 if _inside(polys, pts[i][0] + 1.5 * nx, pts[i][1] + 1.5 * ny) else 1
+        sgn = 1 if votes >= 0 else -1
+        row = []
+        for i, (x, y) in enumerate(pts):
+            c = None
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                (ax, ay), (bx, by) = pts[i - 1], pts[(i + 1) % n]
+                L = math.hypot(bx - ax, by - ay) or 1.0
+                nx, ny = sgn * (ay - by) / L, sgn * (bx - ax) / L
+                if blocked(x + rmax * nx, y + rmax * ny, rmax):
+                    lo, hi = 0.0, rmax
+                    for _ in range(11):
+                        mid = (lo + hi) / 2
+                        if blocked(x + mid * nx, y + mid * ny, mid):
+                            hi = mid
+                        else:
+                            lo = mid
+                    c = (x + lo * nx, y + lo * ny, lo)
+            row.append(c)
+        # unbroken stretches, taken round the contour's seam
+        k = next((i for i, c in enumerate(row) if c is None), 0)
+        row = row[k:] + row[:k]
+        run = []
+        for c in row + [None]:
+            if c is not None and (not run or math.hypot(c[0] - run[-1][0], c[1] - run[-1][1]) <= 4 * step):
+                run.append(c)
+                continue
+            if len(run) > 2:
+                chains.append(run)
+            run = [c] if c is not None else []
+    return chains
+
+
+def _simple(chain, a, b, trips=None):
+    """chain[a..b] without its side trips: the middle line is walked the way the outline goes,
+    into every fork and back out. trips: filled with (start, tip) of each trip dropped."""
+    out, i = [], a
+    while i <= b:
+        out.append(chain[i])
+        back = None
+        for j in range(b, i + 3, -1):
+            if math.hypot(chain[j][0] - chain[i][0], chain[j][1] - chain[i][1]) < 4:
+                back = j
+                break
+        if back and trips is not None:
+            tip = max(range(i, back), key=lambda k: math.hypot(chain[k][0] - chain[i][0], chain[k][1] - chain[i][1]))
+            if math.hypot(chain[tip][0] - chain[i][0], chain[tip][1] - chain[i][1]) > 12:
+                trips.append((i, tip))
+        i = back if back else i + 1
+    return out
+
+
+def _ways(chain):
+    """Every simple line through a walked middle line worth trying: end to end, and from each
+    end to the tip of each fork."""
+    trips = []
+    out = [_simple(chain, 0, len(chain) - 1, trips)]
+    for _, tip in trips:
+        out += [_simple(chain, 0, tip), _simple(chain, tip, len(chain) - 1)]
+    return [w for w in out if len(w) > 2]
+
+
+def _slot(pts, width):
+    """An even slot `width` wide along the polyline pts (smoothed), round ends."""
+    n = len(pts)
+    win = [pts[i - min(3, i, n - 1 - i):i + min(3, i, n - 1 - i) + 1] for i in range(n)]  # the ends stay put
+    sm = [(sum(q[0] for q in w) / len(w), sum(q[1] for q in w) / len(w)) for w in win]
+    # knots about a third of the width apart, joined by Catmull-Rom cubics
+    knots, far = [sm[0]], width / 3
+    for q in sm[1:-1]:
+        if math.hypot(q[0] - knots[-1][0], q[1] - knots[-1][1]) >= far:
+            knots.append(q)
+    knots.append(sm[-1])
+    out = Path()
+    pen = out.getPen()
+    pen.moveTo(knots[0])
+    for i in range(len(knots) - 1):
+        p0, p1, p2, p3 = knots[max(i - 1, 0)], knots[i], knots[i + 1], knots[min(i + 2, len(knots) - 1)]
+        pen.curveTo((p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6),
+                    (p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6), p2)
+    pen.endPath()
+    out.stroke(width, pathops.LineCap.ROUND_CAP, pathops.LineJoin.ROUND_JOIN, 4)
+    out.convertConicsToQuads()
+    return clean(out)
+
+
+def _reopen(bold, p, d, dy, name):
+    """Undo white the embolden closed off: s's terminal reaching its spine, the spiral of @, the
+    bar of a superior 3. Each new pocket is let out by one even slot (SLOT wide, smooth sides,
+    round end), cut along the middle line of the base glyph's white: through the pocket and
+    the bridged throat to the open white. A crotch the pocket ends in stays closed."""
+    old = sans.counters(p)
+    pockets = lambda q: [h for h in _holes(q) if is_empty(old) or is_empty(intersect(h, old))]
+    new = pockets(bold)
+    if not new:
+        return bold
+    step, rmax = 4.0, d + GAP
+    bs = [bounds(h) for h in new]
+    box = (min(b[0] for b in bs) - 2 * rmax, min(b[1] for b in bs) - 2 * rmax,
+           max(b[2] for b in bs) + 2 * rmax, max(b[3] for b in bs) + 2 * rmax)
+    ink = _flat_contours(bold, 6.0)
+    pocket = [_flat_contours(h, 6.0) for h in new]
+    area = lambda c: sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(c, c[1:] + c[:1]))
+    sign = area(max(ink, key=lambda c: abs(area(c)))) > 0
+    outers = [[c] for c in ink if (area(c) > 0) == sign]  # white inside one of these is shut in, whatever its size
+
+    def label(x, y):
+        for k, h in enumerate(pocket):
+            if _inside(h, x, y):
+                return k
+        if _inside(ink, x, y):
+            return "B"
+        return "C" if any(_inside(h, x, y) for h in outers) else "O"
+
+    found = []  # (reaches open white?, length inside pockets, pockets passed, points)
+    opens = []  # middle-line points in the open white
+    lines = [(w, [label(x, y) for x, y, _ in w]) for c in _medial(_flat_contours(p, step), box, rmax, step) for w in _ways(c)]
+    # A middle line breaks where the outline turns a corner. One from a pocket and one from
+    # the open white that stop inside a bridge within a slot's width of each other are one line.
+    ends = [(c if e else c[::-1], l if e else l[::-1]) for c, l in lines for e in (0, 1) if l[-1 if e else 0] == "B"]
+    for i, (ca, la) in enumerate(ends):      # each runs up to its end in the bridge
+        for cb, lb in ends[i + 1:]:
+            one_way = ("O" in la) != ("O" in lb) and any(isinstance(l, int) for l in (lb if "O" in la else la))
+            if one_way and math.hypot(ca[-1][0] - cb[-1][0], ca[-1][1] - cb[-1][1]) < SLOT:
+                lines.append((ca + cb[::-1], la + lb[::-1]))
+    for chain, labels in lines:
+        isp = [isinstance(l, int) for l in labels]
+        opens += [c[:2] for c, l in zip(chain, labels) if l == "O"]
+        if TRACE:
+            print("  line", "".join(str(l) for l in labels), "r", [round(c[2]) for c in chain[::6]])
+        # bridges: runs of B with a pocket or open white at both ends (a crotch tip has neither at one)
+        keep = list(isp)
+        i = 0
+        while i < len(chain):
+            j = i
+            while j < len(chain) and labels[j] == "B":
+                j += 1
+            if j > i:
+                if i and j < len(chain) and labels[i - 1] != "C" and labels[j] != "C" and (
+                        labels[i - 1] != labels[j] or labels[j] == "O"):  # not out of a pocket and back into it
+                    keep[i:j] = [True] * (j - i)
+                i = j
+            else:
+                i += 1
+        i = 0
+        while i < len(chain):
+            j = i
+            while j < len(chain) and keep[j]:
+                j += 1
+            if j > i:
+                if any(isp[i:j]) and "B" in labels[i:j]:
+                    a, b = i, j  # on into the open white until that is as wide as the slot
+                    while a > 0 and labels[a - 1] == "O" and chain[a][2] < d + SLOT / 2:
+                        a -= 1
+                    while b < len(chain) and labels[b] == "O" and chain[b - 1][2] < d + SLOT / 2:
+                        b += 1
+                    out = (i and labels[i - 1] == "O") or (j < len(chain) and labels[j] == "O")
+                    found.append((bool(out), sum(isp[i:j]), {l for l in labels[i:j] if isinstance(l, int)}, [c[:2] for c in chain[a:b]]))
+                i = j
+            else:
+                i += 1
+    # one slot per pocket: the line that runs deepest into it (the white's middle line forks
+    # into every corner of a pocket; the forks would stand as spurs)
+    # Lines that reach the open white go first; one between two pockets is cut only while
+    # one of them is still shut in.
+    cut, done = Path(), set()
+    for out, _, ks, pts in sorted(found, key=lambda f: (not f[0], -f[1])):
+        if not ks <= done:
+            cut = union(cut, _slot(pts, SLOT))
+            if out or ks & done:
+                done |= ks
+    # a pocket no wider than two slots becomes the slot (one even channel); a wide one (the
+    # bowl of germandbls) stays and is only let out
+    fill = [h for h in new if sans.ink(thin(h, SLOT)) < topology.DUST] if not is_empty(cut) else []
+    tidy = lambda g: clean(_join([c for c in proportional.pieces(g) if abs(c.area) >= topology.DUST]))  # less skia's specks
+    q = tidy(difference(union(bold, _join(fill)) if fill else bold, cut)) if not is_empty(cut) else bold
+    # Pockets still shut (the middle line breaks at a corner, or the pocket is a speck no line
+    # runs through): a speck is filled; anything larger gets a straight slot across the
+    # bridge, from the nearest open white on a middle line.
+    for _ in range(6):  # (a slot can land in white that is shut in too: go again)
+        left = pockets(q)
+        if not left:
+            break
+        for h in left:
+            if abs(h.area) < SLOT * SLOT / 2:
+                q = tidy(union(q, h))
+                continue
+            edge = [v for c in _flat_contours(h, 6.0) for v in c]
+            # (an "open" point within half a GAP of the pocket is the pocket's own rim, mislabelled)
+            near = min((t for t in ((math.hypot(ox - x, oy - y), (ox, oy), (x, y)) for ox, oy in opens for x, y in edge)
+                        if t[0] > GAP / 2), default=None)
+            if TRACE:
+                print("  straight", name, "pocket", round(abs(h.area)), "nearest open", near and [round(near[0])] + [tuple(round(v) for v in t) for t in near[1:]], "limit", round(2 * d + SLOT))
+            if near and near[0] <= 2 * d + SLOT:
+                (ox, oy), (x, y) = near[1:]
+                k = (near[0] + SLOT / 2) / near[0]  # on into the pocket by half a slot
+                q = tidy(difference(q, _slot([(ox, oy), (ox + (x - ox) * k, oy + (y - oy) * k)], SLOT)))
+    whole = lambda g: sum(1 for c in proportional.pieces(g) if abs(c.area) >= topology.DUST)
+    ok = (q is not bold and len(pockets(q)) < len(new) and whole(q) == whole(bold)
+          and sans.ink(q) >= 0.85 * sans.ink(bold) and abs(q.area) <= 1.01 * sans.ink(q))
+    if TRACE:
+        print("reopen", name, "ok" if ok else "REJECTED", "pockets", len(new), "->", len(pockets(q)), "lines", len(found),
+              "pieces", whole(bold), "->", whole(q), "ink", round(sans.ink(bold)), "->", round(sans.ink(q)), "area", round(abs(q.area)))
+    return q if ok else bold
 
 
 def _guarded(p, d, a, name):
@@ -195,7 +443,11 @@ def _guarded(p, d, a, name):
     q = sans.grow_guarded(lambda r: _embolden(r, d, a, name), p, "slab")
     if sans.GUARD_FAILS["slab"] > fails:
         UNGROWN.append(name)
-    return q
+        return q
+    try:  # after the guard: the slot may cut base ink where the base's own gap is under GAP
+        return _reopen(q, p, d, d * a, name)
+    except pathops.PathOpsError:
+        return q
 
 
 def _ymap(dy, t0, t1):

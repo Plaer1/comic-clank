@@ -120,3 +120,12 @@ def test_no_topology_defects_added():
     was, now = topology.defects(sans), topology.defects(ser)
     added = {k: sorted(set(now[k]) - set(was[k])) for k in topology.KINDS[:3]}
     assert not any(added.values()), added
+
+
+@pytest.mark.parametrize("w,it", [("Regular", False), ("Bold", False), ("Bold", True)])
+def test_k_like_K_and_plain_ticks(w, it):
+    """k: stem top and foot, arm (ends over the x line) and leg, like K; Bold k's leg meets the
+    stem early and keeps its foot. The descending ticks of Cyrillic De, Tse, Shcha are no feet."""
+    sans, _ = pair(w, it)
+    got = slabs(sans, w, it, "kKДдЦцЩщ")
+    assert got == dict(zip("kKДдЦцЩщ", (4, 4, 2, 2, 3, 3, 4, 4))), got
