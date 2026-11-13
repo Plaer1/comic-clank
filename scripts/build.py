@@ -53,7 +53,7 @@ def hint(otf, ttf):
 
 
 def build_style(args):
-    families, weight, italic, ufo_only, resume = args
+    families, weight, italic, ufo_only, resume, refont = args
     done = []
     for fam in families:
         stem = C.file_stem(fam, weight, italic)
@@ -63,11 +63,12 @@ def build_style(args):
                 hint(otf, ttf)
             done.append(stem)
             continue
-        # polish last and only here: it is slow, and stage tests don't need it
-        gs = polish.polish(family.build(fam, weight, italic), jobs=2)
-        ufo = assemble.to_ufo(gs, fam, weight, italic)
         path = UFO_DIR / f"{stem}.ufo"
-        ufo.save(path, overwrite=True)
+        if not (refont and path.exists()):  # --refont: recompile the UFO already built (build-step changes only)
+            # polish last and only here: it is slow, and stage tests don't need it
+            gs = polish.polish(family.build(fam, weight, italic), jobs=2)
+            ufo = assemble.to_ufo(gs, fam, weight, italic)
+            ufo.save(path, overwrite=True)
         if not ufo_only:
             subprocess.check_call(
                 ["fontmake", "-u", str(path), "-o", "otf", "ttf", "--subroutinizer", "compreffor",
@@ -88,6 +89,7 @@ def main():
     ap.add_argument("--italic", action="store_true")
     ap.add_argument("--ufo-only", action="store_true")
     ap.add_argument("--resume", action="store_true", help="keep fonts that are already built and hinted")
+    ap.add_argument("--refont", action="store_true", help="recompile fonts from the UFOs in build/ufo; skip the pipeline")
     ap.add_argument("-j", "--jobs", type=int, default=6)
     a = ap.parse_args()
     fams = a.family or list(C.FAMILIES)
@@ -95,7 +97,7 @@ def main():
               if (not a.weight or w in a.weight)
               and not (a.upright and it) and not (a.italic and not it)]
     UFO_DIR.mkdir(parents=True, exist_ok=True)
-    jobs = [(fams, w, it, a.ufo_only, a.resume) for w, it in styles]  # one process per style: shares base cache
+    jobs = [(fams, w, it, a.ufo_only, a.resume, a.refont) for w, it in styles]  # one process per style: shares base cache
     with ProcessPoolExecutor(max_workers=a.jobs) as ex:
         for done in ex.map(build_style, jobs):
             print("built", *done)

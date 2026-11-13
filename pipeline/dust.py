@@ -28,8 +28,9 @@ class DustFilter(BaseFilter):
         ops, cur = [], None
         for op, pts in rec.value:
             pts = tuple((round(x), round(y)) for x, y in pts)
-            if op in ("lineTo", "curveTo", "qCurveTo") and all(p == cur for p in pts):
-                continue
+            if op in ("lineTo", "curveTo", "qCurveTo") and pts[-1] == cur and all(
+                    abs(x - cur[0]) <= 3 and abs(y - cur[1]) <= 3 for x, y in pts):
+                continue  # ends where it starts and never leaves: a zero-length segment or a speck of a loop
             ops.append((op, pts))
             cur = pts[-1] if pts else cur
         if ops == rec.value and not dust:

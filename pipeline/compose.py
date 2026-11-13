@@ -36,8 +36,8 @@ import glyphsLib
 from glyphsLib import glyphdata
 
 from . import config as C
-from . import glyphs
-from .geom import bounds, is_empty, remap, translate, union
+from . import glyphs, topology
+from .geom import bounds, intersect, is_empty, remap, translate, union
 from .glyphs import GlyphSet
 
 SOURCES = {  # origin -> [(file, master index, units scale)]
@@ -242,6 +242,16 @@ def _is_italic(gs):
     return cx[1] - cx[0] > 30
 
 
+def _attach(path, cp, ox, oy):
+    """A part the source fuses to its letter landed clear of it (the italic ogonek of uni04BE):
+    slide it the shortest way, up or sideways, until it touches."""
+    for d in range(4, 84, 4):
+        for ex, ey in ((0, d), (-d, 0), (d, 0), (-d, d), (d, d)):
+            if not is_empty(intersect(path, translate(cp, ox + ex, oy + ey))):
+                return ox + ex, oy + ey + 4  # 4 more, so the join is a join and not a hairline
+    return ox, oy
+
+
 def recompose(gs):
     italic = _is_italic(gs)
     tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
@@ -257,6 +267,11 @@ def recompose(gs):
 
     def anchors_of(name, g):
         return _anchors(g, src_name.get(name, name) if g.origin == "neue" else name, italic)
+
+    def joined(name, base_name):
+        """Fira draws this composite's parts fused (an ogonek or hook hanging off its letter)."""
+        a, b = (topology.of_path(fira[n].path) if n in fira else None for n in (name, base_name))
+        return bool(a and b and a[0] <= b[0])
 
     def visit(name):
         if name in state:
@@ -305,6 +320,8 @@ def recompose(gs):
                 if off:
                     break
             ox, oy = off or _fallback(comp, base_name, dx, dy, t, placed_base, cp, tan)
+            if joined(name, base_name) and is_empty(intersect(path, translate(cp, ox, oy))):
+                ox, oy = _attach(path, cp, ox, oy)
             path = union(path, translate(cp, ox, oy))
             placed.append((shift(ma, ox, oy), shift(fm, dx, dy)))
         path, adv = _fit_box(path, base, bdx, fira.get(name))
