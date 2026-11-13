@@ -61,6 +61,8 @@ def topology_report(files):
     total = 0
     for path in files:
         d = topology.compare(topology.of_font(TTFont(path)))
+        if "Dyslexic" in Path(path).name:  # dotted zero: one more piece by design
+            d["BROKE APART"] = [n for n in d["BROKE APART"] if n != "zero"]
         total += topology.count(d)
         print(f"{Path(path).name}: {topology.count(d)} topology defects, {len(d['merged'])} merged")
         for kind, names in d.items():

@@ -184,6 +184,26 @@ def keep(q, p):
         return p
 
 
+def _holes(p):
+    cs = list(p.contours)
+    out = max(cs, key=lambda c: abs(c.area)).clockwise if cs else None
+    return sum(abs(c.area) for c in cs if c.clockwise != out)
+
+
+def flare(q, W):
+    """dynamics.top_flare, guarded: skia now and then fills a counter in the union (Regular g).
+    A sideways flare never takes a fifth of the counters; retry on shifted bands, else no flare."""
+    for xh in (XH, XH + 7, XH - 7):
+        try:
+            r = keep(dynamics.top_flare(q, TOP_FLARE, xh, W.r, W.st), q)
+        except PathOpsError:
+            continue
+        if r is q or _holes(clean(r)) >= 0.8 * _holes(clean(q)):
+            return r
+    FALLBACKS["no flare"] += 1
+    return q
+
+
 def keep_cut(q, p):
     """Guard for a cut: it must not split the letter or remove more than a nick."""
     try:
@@ -640,7 +660,7 @@ def _design(g, ch, W, cues=True, k=1.0):
     t = math.tan(math.radians(LEAN.get(cue, 0)))
     if TUCKS.get(cue, "t")[0] == "b":
         q = tuck(q, TUCKS[cue], XH, W.foot, W.top, lambda y: y * t)
-    q = keep(dynamics.top_flare(q, TOP_FLARE, XH, W.r, W.st), q)
+    q = flare(q, W)
     if TUCKS.get(cue, "b")[0] == "t":
         q = tuck(q, TUCKS[cue], XH, W.foot, W.top, lambda y: y * t)
     # letter cues, drawn after the weight as round marker strokes

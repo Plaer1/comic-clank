@@ -438,6 +438,24 @@ class _Fitter:
             p = translate(p, lo - x0 if x0 < lo else hi - x1)
         return p
 
+    def unweld(self, g, p, kind, n):
+        """The letter from p, its other pieces from the plain condense (no weight regained),
+        which keeps every gap: lighter marks beat welded ones."""
+        q = self.place(g, self.own_params(g, kind, (0.0,)))
+        if of_path(q) != n:
+            return p  # the pieces touch even unweighted: leave it
+
+        def body(v):
+            return max(components(v), key=lambda c: abs(c.area))
+        bp, bq = body(p), body(q)
+        dx = (bounds(bp)[0] + bounds(bp)[2] - bounds(bq)[0] - bounds(bq)[2]) / 2
+        out = Path()
+        out.addPath(bp)
+        for c in components(q):
+            if c is not bq:
+                out.addPath(translate(c, dx))
+        return out if of_path(out) == n else q
+
     def middle(self, p, kind):
         """x the cell centres on: the mid-height body, so a left-leaning top flare or a
         one-sided foot doesn't push the letter off-centre. Mono forms centre on their ink."""
@@ -485,6 +503,9 @@ class _Fitter:
                     if not _worse(g.path, q):
                         p = q
                         break
+            n = of_path(g.path)
+            if n and (of_path(p) or n)[0] < n[0]:  # pieces welded: dieresis dots into a bar read as a macron
+                p = self.unweld(g, p, self.param_for(name)[1], n)
             r = g.with_(path=p, adv=ADV)
         self.out[name] = r
         return r
