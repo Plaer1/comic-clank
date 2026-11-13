@@ -221,8 +221,15 @@ def test_marks_sit_over_previous_glyph_without_gpos(fam, italic):
     for g in marks:
         x0, y0, x1, y1 = bounds(g.path)
         cx = (x0 + x1) / 2 - ((y0 + y1) / 2 - C.XH / 2) * (TAN if italic else 0)  # on the upright axis
+        if g.name in OFF_CENTRE:
+            continue
         # the mark's attachment point is at -cell/2; its ink centre is near it and left of the origin
         assert abs(cx + cell / 2) <= 110 and x1 <= 100, (g.name, round(cx), round(x1))
+
+
+# drawn off their attachment point on purpose: marks over two letters (U+035C-0362), "above right"
+# marks, the horn and the hooks (attached by a corner)
+OFF_CENTRE = {f"uni{u:04X}" for u in [*range(0x35C, 0x363), 0x315, 0x31A, 0x358, 0x31B, 0x321, 0x322]}
 
 
 def test_mark_features_present_and_classed():
@@ -235,3 +242,55 @@ def test_mark_features_present_and_classed():
         bases = {n for n, c in classes.items() if c == 1}
         for ch in "AZazÅñΑΩαωАЯая":  # Latin, Greek, Cyrillic, caps and lowercase
             assert cmap[ord(ch)] in bases, ch
+
+
+# --- zalgo: every code point of Combining Diacritical Marks, stacking through mkmk ---
+
+ABOVE = "\u0301\u0308\u0303\u0363\u030a\u0346\u0352\u036b"
+BELOW = "\u0323\u0331\u0330\u0325\u032d\u033c\u0347\u0359"
+ZALGO = "Z\u0334\u0327\u031b\u0349\u034ea\u0337\u0327\u034dl\u0334\u0355\u035dg\u0336\u0322\u0360o\u0335\u0349\u035d"
+
+
+@pytest.mark.parametrize("fam,weight,italic", [("Sans", "Regular", False), ("Mono", "Regular", False),
+                                               ("Serif", "Regular", True), ("Slab", "Bold", False)])
+def test_every_combining_mark_is_encoded(fam, weight, italic):
+    gs = family.build(fam, weight, italic)
+    cmap = gs.by_unicode()
+    assert not [hex(u) for u in range(0x300, 0x370) if u not in cmap]
+    new = [g for g in gs.values() if g.origin == "mark"]
+    assert len(new) >= 80 and all(g.mark and g.adv == 0 and g.name in gs.order for g in new)
+    assert all(not is_empty(g.path) for g in new if g.unicodes != [0x34F])  # CGJ is invisible
+
+
+@pytest.mark.parametrize("fam", ["Sans", "Mono"])
+@pytest.mark.parametrize("base", "aHg\u0436\u03c9")
+def test_zalgo_stacks(fam, base):
+    gs, tt, f = built(fam, composed=False)
+    b = hb.Buffer()
+    b.add_str(base + ABOVE + BELOW)
+    b.guess_segment_properties()
+    hb.shape(f, b, {})
+    names = [gs.order[i.codepoint] for i in b.glyph_infos]
+    assert ".notdef" not in names and len(names) == 17, names
+    pos = b.glyph_positions
+    assert names[0] == tt.getBestCmap()[ord(base)] and pos[0].x_advance == round(gs[names[0]].adv)
+    assert all(p.x_advance == 0 for p in pos[1:])
+    cmap = gs.by_unicode()
+    for marks, up in ((ABOVE, True), (BELOW, False)):
+        want = [cmap[ord(c)] for c in marks]
+        got = [(n, p.y_offset, bounds(gs[n].path)) for n, p in zip(names, pos) if n in want]
+        assert [n for n, _, _ in got] == want  # HarfBuzz keeps the typed order within a side
+        ys = [y for _, y, _ in got]
+        assert all(q > p if up else q < p for p, q in zip(ys, ys[1:])), (base, ys)
+        # ink boxes (y only): each mark clears the one before it, and the first clears the letter
+        prev = bounds(gs[names[0]].path)
+        for n, y, bb in got:
+            lo, hi = bb[1] + y, bb[3] + y
+            assert (lo >= prev[3] if up else hi <= prev[1]), (fam, base, n, lo, hi, prev)
+            prev = (0, lo, 0, hi)
+
+
+@pytest.mark.parametrize("fam", ["Sans", "Mono"])
+def test_zalgo_text_has_every_glyph(fam):
+    gs, _, f = built(fam)
+    assert ".notdef" not in [n for n, _ in shape(f, gs.order, ZALGO)]

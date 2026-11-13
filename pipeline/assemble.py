@@ -62,7 +62,8 @@ def to_ufo(gs, family: str, weight: str, italic: bool) -> ufoLib2.Font:
     ufo.glyphOrder = [n for n in gs.order if n in gs]
     # Win metrics must cover the tallest glyph (box drawing, stacked accents), or Windows clips it.
     # Line spacing still comes from the typo metrics (USE_TYPO_METRICS).
-    ys = [b for g in gs.values() if not is_empty(g.path) for b in (bounds(g.path),)]
+    # Not the marks drawn by pipeline/marks.py (origin "mark"): zalgo stacks leave any metric anyway.
+    ys = [b for g in gs.values() if not is_empty(g.path) and g.origin != "mark" for b in (bounds(g.path),)]
     i.openTypeOS2WinAscent = max(C.ASCENT + 100, math.ceil(max(b[3] for b in ys)))
     i.openTypeOS2WinDescent = max(-C.DESCENT + 100, math.ceil(-min(b[1] for b in ys)))
     ufo.kerning.update({tuple(k.lstrip("@") for k in pair): v for pair, v in gs.kerning.items()})

@@ -21,7 +21,7 @@ from functools import lru_cache
 import glyphsLib
 from fontTools.ttLib import TTFont
 
-from . import compose, config as C
+from . import compose, config as C, marks as M
 from .geom import bounds, is_empty, remap, translate
 from .glyphs import GlyphSet
 
@@ -203,7 +203,7 @@ def _source_anchors(g, src, tan):
     return {k: p for k, p in a.items() if x0 - (x1 - x0) <= p[0] <= x1 + (x1 - x0)}
 
 
-def mark_features(gs, mono, italic):
+def mark_features(gs, mono, italic, drawn=None):
     """-> ({mark name: repositioned G}, fea with `mark` and `mkmk`).
 
     Classes are the marks' `_anchor` names (top, bottom, ogonek, topright). A mark with no
@@ -212,12 +212,17 @@ def mark_features(gs, mono, italic):
     every stage has moved them.
     Bases: the source anchor when there is one. Letters without one get geometric anchors
     (ink centre at the ink top / at the baseline or below a descender), on the slant in italics.
-    mkmk: geometric; a stacked mark clears the one below by STACK_GAP.
+    mkmk: geometric, on the ink boxes; a stacked mark clears the one below by exactly STACK_GAP.
+    drawn: marks.add_missing's {name: (class, upright anchor x, y or None)} for the marks it drew;
+    y None = the height Neue's macron (top) / comma below (bottom) attach at.
     """
+    drawn = drawn or {}
     tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
     src = {m: n for n, m in getattr(gs, "neue_names", {}).items()}
     centre = -(C.MONO_ADV if mono else gs["o"].adv) / 2  # middle of a typical previous glyph
     moved, marks = {}, {}  # marks: class -> {name: (anchor, ink bounds)}
+    ref = {c: _source_anchors(gs[n], src.get(n, n), tan).get("_" + c, (0, d))[1] if n in gs else d
+           for c, n, d in (("top", "uni0304", C.XH + 30), ("bottom", "uni0326", 0), ("overlay", "", 0))}
     for n, g in gs.items():
         if not g.mark or g.adv or is_empty(g.path):
             continue
@@ -225,7 +230,11 @@ def mark_features(gs, mono, italic):
         keys = [k for k in a if k.startswith("_")]
         key = next((k for k in ("_top", "_bottom") if k in keys), keys[0] if keys else None)  # dot above also has _center
         x0, y0, x1, y1 = bounds(g.path)
-        if key:
+        if n in drawn:
+            cls, ax, ay = drawn[n]
+            ay = ref[cls] if ay is None else ay
+            ax += ay * tan
+        elif key:
             cls, (ax, ay) = key[1:], a[key]
         else:  # no source anchor: class from where the ink sits, anchor on the ink's centre line
             cls = "top" if y0 > C.XH else "bottom" if y1 < 0.1 * C.XH else "overlay"
@@ -239,8 +248,9 @@ def mark_features(gs, mono, italic):
 
     def geometric(cls, g):
         x0, y0, x1, y1 = bounds(_upright(g.path, tan))  # a slanted A's bbox centre is its foot centre
-        y = {"top": y1, "bottom": min(y0, 0), "overlay": 0}[cls]
-        return (x0 + x1) / 2 + y * tan, y
+        y = {"top": y1, "bottom": min(y0, 0), "overlay": 0, "horn": y1 - 0.1 * (y1 - y0), "hook": 0}[cls]
+        x = {"horn": x1 - 0.1 * (x1 - x0), "hook": x1 - 0.2 * (x1 - x0)}.get(cls, (x0 + x1) / 2)
+        return x + y * tan, y
 
     bases = {c: {} for c in marks}
     for n, g in gs.items():
@@ -252,7 +262,7 @@ def mark_features(gs, mono, italic):
         for c in marks:
             if c in a:
                 bases[c][n] = a[c]
-            elif letter and c in ("top", "bottom", "overlay"):
+            elif letter and c in ("top", "bottom", "overlay", "horn", "hook"):
                 bases[c][n] = geometric(c, g)
 
     anchor = lambda p: f"<anchor {round(p[0])} {round(p[1])}>"
@@ -262,16 +272,17 @@ def mark_features(gs, mono, italic):
     for c in marks:
         fea += [f"lookup mark_{c} {{"] + [f"  pos base {n} {anchor(p)} mark @MC_{c};" for n, p in bases[c].items()]
         fea += [f"}} mark_{c};"]
-    for c, sign in (("top", 1), ("bottom", -1)):
+    for c, lo, hi in (("top", 1, 3), ("bottom", 3, 1)):  # lo: the ink edge facing the base, hi: the far one
         if c not in marks:
             continue
-        # the nearest any mark of the class comes to its own anchor, towards the base
-        near = min(sign * (b[1 if sign > 0 else 3] - p[1]) for p, b in marks[c].values())
+        # A second class for the same marks, anchored on the ink edge facing the base (on the
+        # mark's own slanted axis), so every stack step is the same clear STACK_GAP.
         mkmk.append(c)
+        on = lambda ax, ay, y: anchor((ax + (y - ay) * tan, y))
+        fea += [f"markClass {n} {on(ax, ay, b[lo])} @MK_{c};" for n, ((ax, ay), b) in marks[c].items()]
         fea += [f"lookup mkmk_{c} {{", f"  lookupflag UseMarkFilteringSet @MC_{c};"]
-        for n, ((ax, ay), b) in marks[c].items():
-            y = b[3 if sign > 0 else 1] + sign * (STACK_GAP - near)
-            fea.append(f"  pos mark {n} {anchor((ax + (y - ay) * tan, y))} mark @MC_{c};")
+        gap = STACK_GAP if c == "top" else -STACK_GAP
+        fea += [f"  pos mark {n} {on(ax, ay, b[hi] + gap)} mark @MK_{c};" for n, ((ax, ay), b) in marks[c].items()]
         fea += [f"}} mkmk_{c};"]
     fea += ["feature mark {"] + [f"  lookup mark_{c};" for c in marks] + ["} mark;"]
     fea += ["feature mkmk {"] + [f"  lookup mkmk_{c};" for c in mkmk] + ["} mkmk;"]
@@ -279,8 +290,9 @@ def mark_features(gs, mono, italic):
 
 
 def features_for(gs, family, weight="Regular", italic=False):
+    gs, drawn = M.add_missing(gs, C.FAMILIES[family]["mono"], italic)  # all of U+0300-036F
     out = GlyphSet(gs).copy_meta(gs)
-    moved, mark_fea = mark_features(gs, C.FAMILIES[family]["mono"], italic)
+    moved, mark_fea = mark_features(gs, C.FAMILIES[family]["mono"], italic, drawn)
     out.update(moved)
     out.fea = fira_gsub_fea() + mark_fea
     if not C.FAMILIES[family]["mono"]:
