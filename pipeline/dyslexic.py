@@ -66,7 +66,7 @@ FLAT = 12                        # units sliced off the round bottom (x weight r
 TOP_FLARE = 0.6                  # dynamics.top_flare strength
 ASC = 1.5                        # long ascenders: stretch above the x-height
 ASC_LINE = 230                   # ... up to this far above the x-height; accents above ride along
-DESC = 1.145                     # long descenders: stretch below DESC_FROM (as long as C.DESCENT allows)
+DESC = 1.13                      # long descenders: stretch below DESC_FROM (as long as C.DESCENT allows)
 DESC_SHORT = 0.82                # q: shorter than drawn, so long and short still differ clearly
 DESC_FROM = -20
 ASC_LONG, DESC_LONG = set("bfhklþßﬁﬂ"), set("gjpyþ")
@@ -351,7 +351,9 @@ def ballast(p, xh, d_top, d_base, d_desc):
                 c, sn = math.cos(t), math.sin(t)
 
                 def warp(x, y, c=c, sn=sn):
-                    e = extra(y + extra(y))  # the growth where the lifted copy lands
+                    e = extra(y)
+                    for _ in range(3):  # the growth at the height the lifted copy lands on: e = extra(y + e)
+                        e = extra(y + e)
                     return x + e * c, y + e * (1 + sn)
                 out = union(out, remap(dense, warp))
             if area(difference(out, reach)) < 40 and area(difference(base, out)) < 40 \
@@ -603,6 +605,8 @@ def _design(g, ch, W, cues=True, k=1.0):
     p = g.path
     if sans.lift_kind(g, p):
         p = sans.taller_x(p, xh)
+        if xh != XH:  # the per-weight x-height correction must not lengthen what hangs under the baseline
+            p = remap(p, lambda x, y: (x, y * XH / xh if y < 0 else y))
     if lower:
         p = extend(p, xh, ASC if cue in ASC_LONG or ch in ASC_LONG else 1.0,
                    DESC if cue in DESC_LONG else DESC_SHORT if cue == "q" else 1.0)
@@ -725,6 +729,21 @@ def _plain(g):
     return g.with_(path=scale(translate(g.path, C.DYS_TRACK), SIZE), adv=(g.adv + 2 * C.DYS_TRACK) * SIZE if g.adv else 0)
 
 
+def _dotted(i, dotless):
+    """i as the dotless i plus i's own dot. Comic Neue Light draws the two stems 2.5 units apart
+    in weight; the accented forms are built on the dotless one, so i follows it."""
+    comps = dynamics.components(i.path)
+    if len(comps) != 2:
+        return i
+    dot = max(comps, key=lambda c: bounds(c)[1])
+    stem = min(comps, key=lambda c: bounds(c)[1])
+    (a0, _, a1, _), (b0, _, b1, _) = bounds(stem), bounds(dotless.path)
+    out = Path()
+    out.addPath(dotless.path)
+    out.addPath(translate(dot, (b0 + b1 - a0 - a1) / 2))
+    return i.with_(path=out, adv=dotless.adv)
+
+
 def dyslexify(base_of, weight, italic):
     if not callable(base_of):  # older callers pass a GlyphSet: the stage needs the flat bases
         from . import family
@@ -740,7 +759,10 @@ def dyslexify(base_of, weight, italic):
         kind = _kind(own, g)
         if kind == "keep":
             continue
-        new = _one(g, lite[n], _char(own, g), W, tan) if kind == "design" and n in lite else None
+        src = lite.get(n)
+        if n == "i" and "dotlessi" in lite and src is not None:
+            src = _dotted(src, lite["dotlessi"])
+        new = _one(g, src, _char(own, g), W, tan) if kind == "design" and src is not None else None
         if new is None:
             if kind == "design":
                 FELL[n] = "plain"
