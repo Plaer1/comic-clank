@@ -73,6 +73,12 @@ def _chain(back, inp, ahead, recs, name):
 
 
 @lru_cache(maxsize=None)
+def _scripts(table):
+    """Fira's script records minus zinh/zyyy: not valid OpenType script tags (shapers use DFLT
+    for inherited/common text), and font checkers fail on them."""
+    return [sr for sr in table.ScriptList.ScriptRecord if sr.ScriptTag not in ("zinh", "zyyy")]
+
+
 def fira_gsub_fea() -> str:
     """Fira's GSUB as fea, in Fira glyph names (= merged names)."""
     g = _gsub()
@@ -85,14 +91,14 @@ def fira_gsub_fea() -> str:
     # Feature lookups keep Fira's relative order, which is their application order.
     order = [i for i in range(len(L)) if i not in in_feat] + [i for i in range(len(L)) if i in in_feat - aalt]
     out = []
-    for sr in g.ScriptList.ScriptRecord:
+    for sr in _scripts(g):
         langs = [("dflt", sr.Script.DefaultLangSys)] + [(r.LangSysTag.strip(), r.LangSys) for r in sr.Script.LangSysRecord]
         out += [f"languagesystem {sr.ScriptTag} {lt};" for lt, _ in langs]
     for i in order:
         out += [f"lookup {name(i)} {{"] + ["  " + r for r in _rules(L[i], name)] + [f"}} {name(i)};"]
     # Feature blocks: per script/language, the exact lookup list Fira has there.
     feats = {}
-    for sr in g.ScriptList.ScriptRecord:
+    for sr in _scripts(g):
         langs = [("dflt", sr.Script.DefaultLangSys)] + [(r.LangSysTag.strip(), r.LangSys) for r in sr.Script.LangSysRecord]
         for lt, ls in langs:
             for fi in ls.FeatureIndex:

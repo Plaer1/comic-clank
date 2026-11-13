@@ -5,6 +5,7 @@ one-segment contour, and they are junk in any case.
   fontmake ... --filter "..." --filter "pipeline.dust::DustFilter"
 """
 from fontTools.pens.areaPen import AreaPen
+from fontTools.pens.recordingPen import RecordingPen
 from ufo2ft.filters import BaseFilter
 
 AREA = 30  # units^2. The smallest real shapes (Light dots, kept hairline pockets) are > 300.
@@ -20,4 +21,24 @@ class DustFilter(BaseFilter):
                 dust.append(contour)
         for contour in dust:
             glyph.contours.remove(contour)
-        return bool(dust)
+        # Round to the grid here and drop segments that end where they start: left in, they
+        # compile to zero-length curves (checkers call them overlapping path segments).
+        rec = RecordingPen()
+        glyph.draw(rec)
+        ops, cur = [], None
+        for op, pts in rec.value:
+            pts = tuple((round(x), round(y)) for x, y in pts)
+            if op in ("lineTo", "curveTo", "qCurveTo") and all(p == cur for p in pts):
+                continue
+            ops.append((op, pts))
+            cur = pts[-1] if pts else cur
+        if ops == rec.value and not dust:
+            return False
+        glyph.clearContours()
+        _replay(ops, glyph.getPen())
+        return True
+
+
+def _replay(ops, pen):
+    for op, pts in ops:
+        getattr(pen, op)(*pts)

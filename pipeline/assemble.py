@@ -1,8 +1,10 @@
 """GlyphSet -> UFO with names, metrics and features. Parent-owned."""
+import math
+
 import ufoLib2
 
 from . import config as C
-from .geom import CubicPen, is_empty
+from .geom import CubicPen, bounds, is_empty
 
 
 def to_ufo(gs, family: str, weight: str, italic: bool) -> ufoLib2.Font:
@@ -34,11 +36,14 @@ def to_ufo(gs, family: str, weight: str, italic: bool) -> ufoLib2.Font:
     i.postscriptStemSnapV, i.postscriptStemSnapH = [stem], [round(0.9 * stem)]
     i.openTypeHheaAscender, i.openTypeHheaDescender, i.openTypeHheaLineGap = C.ASCENT, C.DESCENT, 0
     i.openTypeOS2TypoAscender, i.openTypeOS2TypoDescender, i.openTypeOS2TypoLineGap = C.ASCENT, C.DESCENT, 0
-    i.openTypeOS2WinAscent, i.openTypeOS2WinDescent = C.ASCENT + 100, -C.DESCENT + 100
     i.openTypeOS2Selection = [7]  # USE_TYPO_METRICS
     i.openTypeOS2WeightClass = C.WEIGHTS[weight]
     i.italicAngle = C.ITALIC_ANGLE if italic else 0
     i.postscriptIsFixedPitch = C.FAMILIES[family]["mono"]
+    i.openTypeOS2Type = []  # installable embedding: the OFL allows it (ufo2ft's default is "restricted")
+    i.openTypeOS2VendorID = "CLNK"
+    # PANOSE: Latin text, proportion 9 = monospaced (apps use it to list fixed-width fonts)
+    i.openTypeOS2Panose = [2, 0, 5, 9 if C.FAMILIES[family]["mono"] else 3, 0, 0, 0, 0, 0, 0]
     i.copyright = ("Copyright 2026 The Comic Clank Project Authors. Includes material from Comic Neue "
                    "(c) 2014 The Comic Neue Project Authors, Fira Code (c) 2014 The Fira Code Project Authors, "
                    "OpenDyslexic (c) 2012-2019 Abbie Gonzalez.")
@@ -55,6 +60,11 @@ def to_ufo(gs, family: str, weight: str, italic: bool) -> ufoLib2.Font:
         if not is_empty(g.path):
             g.path.draw(CubicPen(ug.getPen()))
     ufo.glyphOrder = [n for n in gs.order if n in gs]
+    # Win metrics must cover the tallest glyph (box drawing, stacked accents), or Windows clips it.
+    # Line spacing still comes from the typo metrics (USE_TYPO_METRICS).
+    ys = [b for g in gs.values() if not is_empty(g.path) for b in (bounds(g.path),)]
+    i.openTypeOS2WinAscent = max(C.ASCENT + 100, math.ceil(max(b[3] for b in ys)))
+    i.openTypeOS2WinDescent = max(-C.DESCENT + 100, math.ceil(-min(b[1] for b in ys)))
     ufo.kerning.update({tuple(k.lstrip("@") for k in pair): v for pair, v in gs.kerning.items()})
     ufo.groups.update({k.lstrip("@"): v for k, v in gs.groups.items()})
     ufo.features.text = gs.fea

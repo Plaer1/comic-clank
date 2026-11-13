@@ -15,6 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from fontTools.ttLib import TTFont  # noqa: E402
+
 from pipeline import assemble, config as C, family, polish  # noqa: E402
 
 BUILD = Path(os.environ.get("CC_BUILD_DIR", ROOT / "build"))  # per-worker build dirs avoid races
@@ -43,6 +45,9 @@ def hint(otf, ttf):
     tmp = ttf.with_suffix(".hinted.ttf")
     subprocess.check_call([sys.executable, "-m", "ttfautohint", "--no-info", str(ttf), str(tmp)], **quiet)
     tmp.replace(ttf)
+    font = TTFont(ttf)
+    font["head"].flags |= 1 << 3  # hinted TrueType: round ppem to integers (OpenType spec recommendation)
+    font.save(ttf)
 
 
 def build_style(args):
