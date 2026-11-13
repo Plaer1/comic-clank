@@ -72,13 +72,13 @@ def _chain(back, inp, ahead, recs, name):
     return f"{'sub' if recs else 'ignore sub'} {body};"
 
 
-@lru_cache(maxsize=None)
 def _scripts(table):
     """Fira's script records minus zinh/zyyy: not valid OpenType script tags (shapers use DFLT
     for inherited/common text), and font checkers fail on them."""
     return [sr for sr in table.ScriptList.ScriptRecord if sr.ScriptTag not in ("zinh", "zyyy")]
 
 
+@lru_cache(maxsize=None)
 def fira_gsub_fea() -> str:
     """Fira's GSUB as fea, in Fira glyph names (= merged names)."""
     g = _gsub()
