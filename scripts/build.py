@@ -27,7 +27,8 @@ def hint(otf, ttf):
     OTF: PostScript stem hints from the UFO's blue zones, then re-subroutinized
     (otfautohint expands subroutines). TTF: ttfautohint."""
     quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    skip = []  # otfautohint 3.0 asserts on a few glyphs (afdko bug): leave those unhinted
+    skip = []  # safety net: otfautohint asserts on one-segment contours. pipeline/dust.py removes them,
+    # so nothing should land here; a glyph that does is left unhinted and reported.
     while True:
         r = subprocess.run(["otfautohint", "-v", "-p", "1", *(["-x", ",".join(skip)] if skip else []), str(otf)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
@@ -37,6 +38,7 @@ def hint(otf, ttf):
         if not bad or len(skip) > 40:
             raise RuntimeError(f"otfautohint failed on {otf.name}: {r.stderr[-400:]}")
         skip += sorted(bad)
+        print(f"otfautohint: {otf.name}: left unhinted: {', '.join(sorted(bad))}", flush=True)
     subprocess.check_call(["cffsubr", "-i", str(otf)], **quiet)
     tmp = ttf.with_suffix(".hinted.ttf")
     subprocess.check_call([sys.executable, "-m", "ttfautohint", "--no-info", str(ttf), str(tmp)], **quiet)
@@ -63,8 +65,9 @@ def build_style(args):
             subprocess.check_call(
                 ["fontmake", "-u", str(path), "-o", "otf", "ttf", "--subroutinizer", "compreffor",
                  "--overlaps-backend", "pathops",  # outlines are already unioned; pathops is much faster
+                 "--filter", "...", "--filter", "pipeline.dust::DustFilter",  # after overlap removal
                  "--output-dir", str(FONT_DIR / fam)],
-                stdout=subprocess.DEVNULL)
+                stdout=subprocess.DEVNULL, env={**os.environ, "PYTHONPATH": str(ROOT)})
             hint(otf, ttf)
         done.append(stem)
     return done

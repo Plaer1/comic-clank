@@ -63,16 +63,22 @@ def _shear(p, t):
     return p if not t else remap(p, lambda x, y: (x + y * t, y))
 
 
+UNIFORM = []  # hbolden calls that fell back to a uniform embolden (should stay empty)
+
+
 def hbolden(p, d):
     """Grow vertical edges outward by d per side; horizontals gain only ~d/STRETCH."""
     if d <= 0 or is_empty(p):
         return p
-    for st in (STRETCH, STRETCH * 0.97, STRETCH * 1.03):  # skia's union sometimes fails on one exact geometry
+    # skia's union sometimes fails on one exact geometry. Condensed AE at Medium fails near 8x
+    # at every offset the fit tries, and passes at 6x and 10x.
+    for st in (STRETCH, STRETCH * 0.97, STRETCH * 1.03, STRETCH * 0.75, STRETCH * 1.25):
         try:
             return scale(embolden(clean(scale(p, 1, st)), d), 1, 1 / st)
         except PathOpsError:
             continue
-    for k in (0.6, 0.57, 0.63):  # uniform fallback; skia can fail here too (one glyph, Mono Medium)
+    UNIFORM.append(d)
+    for k in (0.6, 0.57, 0.63):  # uniform fallback: horizontals get heavier too. Not hit in any built style.
         try:
             return embolden(clean(p), d * k)
         except PathOpsError:
