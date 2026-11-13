@@ -506,10 +506,13 @@ def _glyph(g, s, base, track, r, xh, tan, stem, ref):
     if s > 0:
         p = clean(level(p, y0, y1, base, xh if kind == "x" else C.CAP))
         ts, (n0, h0, a0) = C.top_s(s), shape(p)
+        # Light: the flare's zone (0.30 xh, held through the top 0.08 xh) shrinks with the stem. At full
+        # size the hold is taller than Light's round cap, which left straight sides under a boxy top.
+        fz = xh * min(1.0, r)
         for m in (1.0, 0.5, 0.25):  # damp the sideways growth where it would fill a counter or close a gap (Bold % ¶)
             knots = bottom_profile(s, xh, r * m)
             q = grow_guarded(lambda q: side_growth(q, knots), p, "bottom", lambda q: smooth_bottom(q, knots))
-            q = clean(grow_guarded(lambda q: flare(q, ts, xh, r * m, stem), q, "top", lambda q: smooth_top(q, ts, xh, r * m, stem)))
+            q = clean(grow_guarded(lambda q: flare(q, ts, fz, r * m, stem), q, "top", lambda q: smooth_top(q, ts, fz, r * m, stem)))
             n, h, a = shape(q)
             # the Regular upright master is what a glyph should be: growth may also mend toward it (Medium Italic eth)
             if ((n, h) == (n0, h0) or (n, h) == shape(clean(ref[g.name].path))[:2]) and a >= HOLE_KEEP * a0:
@@ -525,6 +528,20 @@ def _glyph(g, s, base, track, r, xh, tan, stem, ref):
     return g.with_(path=translate(slant(p), base + track), adv=g.adv - cut + 2 * (base + track) if g.adv else 0)
 
 
+def _whole(g, weight, italic):
+    """Medium and SemiBold are instanced, and where a master draws a glyph as a self-crossing
+    contour (Regular Italic eth) the instance comes out in pieces with its counter inked.
+    A glyph whose pieces and holes match neither master is redrawn from the Regular master,
+    emboldened to the weight's stem; the instance's advance is kept."""
+    if C.NEUE_MASTER[weight] == weight or is_empty(g.path):
+        return g
+    reg, bold = (glyphs.neue(w, italic)[g.name] for w in ("Regular", "Bold"))
+    if shape(clean(g.path))[:2] in (shape(clean(reg.path))[:2], shape(clean(bold.path))[:2]):
+        return g
+    d = (C.NEUE_STEM[weight] - C.NEUE_STEM["Regular"]) / 2
+    return g.with_(path=grow_guarded(lambda q: embolden(q, d), clean(reg.path), "whole"))
+
+
 def latin_core(weight, italic, s, emb):
     r = C.NEUE_STEM[weight] / C.NEUE_STEM["Regular"]
     tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
@@ -536,4 +553,4 @@ def latin_core(weight, italic, s, emb):
         base, track = emb, 0.0
     xh, stem = xh_for(s), C.NEUE_STEM[weight] + 2 * base
     ref = glyphs.neue("Regular", False)
-    return glyphs.neue(weight, italic).mapped(lambda g: _glyph(g, s, base, track, r, xh, tan, stem, ref))
+    return glyphs.neue(weight, italic).mapped(lambda g: _glyph(_whole(g, weight, italic), s, base, track, r, xh, tan, stem, ref))

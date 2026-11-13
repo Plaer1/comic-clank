@@ -207,3 +207,11 @@ def test_no_topology_defects(w):
     """No filled counter (Bold % ® ¼ ¾), no new hole (Bold ¶), no glyph broken apart."""
     d = topology.defects(core(w))
     assert {k: sorted(set(v) - UPSTREAM) for k, v in d.items() if k != "merged"} == {k: [] for k in topology.KINDS[:3]}
+
+
+@pytest.mark.parametrize("w", ["Medium", "SemiBold"])
+def test_instanced_italic_eth_is_whole(w):
+    """The instanced italic eth comes in pieces with no counter; latin_core redraws it from the Regular master."""
+    p = core(w, True)["eth"].path
+    assert topology.of_path(p) == (1, 1)
+    assert holes(p) >= 0.6 * holes(core("Bold", True)["eth"].path)
