@@ -99,28 +99,6 @@ def chips(items, x, y, size, fill, text_fill, gap=14, pad=18, fam="Mono", weight
     return out
 
 
-def eye2(cx, cy, size, frame, iris):
-    """The open eye in two tones: pyramid and lids in `frame`, the iris in `iris`."""
-    import pathops
-    from pipeline.geom import intersect, rect
-    f = face("Sans", "Bold")
-    name = f.tt.getBestCmap()[0xE100]
-    p = pathops.Path()
-    f.gs[name].draw(p.getPen(glyphSet=f.gs))
-    p.simplify(fix_winding=True)
-    white = sorted((c for c in p.contours), key=lambda c: -abs(c.area))[3]   # the white of the eye: the iris sits in it
-    x0, y0, x1, y1 = white.bounds
-    r = (y1 - y0) / 2
-    ball = intersect(p, rect((x0 + x1) / 2 - r, y0, (x0 + x1) / 2 + r, y1, r))
-    k, adv = size / f.upm, f.tt["hmtx"][name][0]
-    out = ""
-    for path, fill in ((p, frame), (ball, iris)):
-        pen = SVGPathPen(None)
-        path.draw(pen)
-        out += f'<path transform="translate({cx - adv * k / 2:.1f},{cy:.1f}) scale({k:.5f},{-k:.5f})" fill="{fill}" d="{pen.getCommands()}"/>'
-    return out
-
-
 def tags(items, x, y, size, fill, text_fill, shade, tilt=2.5, gap=26, pad=30, skew=16):
     """Pills as comic caption tags: slanted ends, a block shadow, each tilted the other way."""
     out = ""
@@ -155,7 +133,7 @@ def paper(w, h, title, dark=False):
     bg, fg, disc = (NIGHT, CREAM, "#22212A") if dark else (PAPER, INK, PAPER)
     b = f'<rect width="{w}" height="{h}" fill="{bg}"/><rect x="{w * 0.56}" y="0" width="{w * 0.44}" height="{h}" fill="url(#d1)"/>'
     b += burst(cx, cy, 250 * s, 205 * s, 18, YELLOW, 0.1) + f'<circle cx="{cx}" cy="{cy}" r="{170 * s}" fill="{disc}"/>'
-    b += eye2(cx, cy + 92 * s, 285 * s, "#FFFFFF" if dark else INK, YELLOW if dark else ORANGE)
+    b += t("Sans", "Bold", EYE, 285 * s, cx, cy + 92 * s, "#FFFFFF" if dark else INK, "middle")  # one colour: white on the gold burst
     b += shadowed("Sans", "Bold", title, 150 * s, 70 * s, oy + 232 * s, fg, ORANGE, 7 * s)
     b += t("Sans", "Medium", TAG, 34 * s, 74 * s, oy + 304 * s, fg)
     shade = "#000000" if dark else INK
