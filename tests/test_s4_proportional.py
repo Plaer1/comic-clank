@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from pipeline import config as C, family, features, proportional as P, topology  # noqa: E402
+from pipeline import config as C, dyslexic, family, features, proportional as P, topology  # noqa: E402
 
 WIDE = "ШЩЖЮЫЉЊшщжюыљњ"
 
@@ -125,9 +125,12 @@ def mid_lsb(g, y=300):
 def test_dyslexic_tracks_looser():
     """Fira stems sit like the family's Latin n stems; Dyslexic's Latin carries 30*s tracking."""
     sans_gs = P.proportionalize(family._base("Regular", False, False), "Sans")
-    dys_gs = P.proportionalize(family._base("Regular", False, True), "Dyslexic")
-    for gs in (sans_gs, dys_gs):
-        assert abs(mid_lsb(g_of(gs, "п")) - mid_lsb(g_of(gs, "n"))) < 12
+    dys_gs = P.proportionalize(dyslexic.dyslexify(lambda w: family._base(w, False, False, True), "Regular", False), "Dyslexic")
+    assert abs(mid_lsb(g_of(sans_gs, "п")) - mid_lsb(g_of(sans_gs, "n"))) < 12
+    # Dyslexic n leans and carries a spur, so its mid-height bearing says little: compare the
+    # straight capitals and the round twins instead
+    for a, b in ("ПH", "НH", "оo", "Оp"[:1] + "O"):
+        assert abs(g_of(dys_gs, a).bounds[0] - g_of(dys_gs, b).bounds[0]) < 12, (a, b)
     assert mid_lsb(g_of(dys_gs, "п")) - mid_lsb(g_of(sans_gs, "п")) > 10
 
 

@@ -22,6 +22,8 @@ DUST = 30  # units^2: specks below this are not pieces or holes
 # Not letters: control pictures, tiles, braille, private use (powerline, eyes).
 EXEMPT = ((0x2400, 0x243F), (0x2500, 0x259F), (0x2800, 0x28FF), (0xE000, 0xF8FF))
 KINDS = ("FILLED COUNTER", "NEW HOLE", "BROKE APART", "merged")
+# Set again from two of our own letters (pipeline/rare.py): Fira's squeezed drawings are no reference.
+REDRAWN = {0x52A, 0x52B, 0x468, 0x469, 0x46C, 0x46D}
 
 
 def of_path(p):
@@ -78,7 +80,7 @@ def compare(found):
     """found: codepoint -> (glyph name, (pieces, holes)). Returns {kind: [glyph names]}."""
     ref, out = reference(), {k: [] for k in KINDS}  # also_ok() below
     for u, (name, (pieces, holes)) in sorted(found.items()):
-        if u not in ref or any(a <= u <= b for a, b in EXEMPT):
+        if u not in ref or u in REDRAWN or any(a <= u <= b for a, b in EXEMPT):
             continue
         if (pieces, holes) in also_ok().get(u, ()):
             continue

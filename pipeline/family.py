@@ -1,7 +1,7 @@
 """Stage order for one font. Parent-owned; workers own the stage modules."""
 from functools import lru_cache
 
-from . import comicify, compose, config as C, dyslexic, eye, features, italic, mono, proportional, sans, serif, slab, unweld
+from . import comicify, compose, config as C, dyslexic, eye, features, italic, mono, proportional, rare, sans, serif, slab, unweld
 from .glyphs import GlyphSet
 
 
@@ -48,7 +48,7 @@ def build(family: str, weight: str, is_italic: bool) -> GlyphSet:
         # Slab owns its sub-order (heavy transform, spacing, slabs); see pipeline/slab.py
         gs = slab.slabify(unweld.unweld(_base("Bold", is_italic, False, flat=True)), family, weight, is_italic)
         gs = eye.add_eye(gs, family, weight)
-        gs = unweld.tuck_in(unweld.unweld(gs))
+        gs = unweld.tuck_in(unweld.unweld(rare.rebuild(gs, is_italic)))
         gs = features.features_for(gs, family, "Bold", is_italic)
         gs.fea += eye.fea(gs)
         return proportional.add_homoglyph_kerning(gs)
@@ -59,12 +59,13 @@ def build(family: str, weight: str, is_italic: bool) -> GlyphSet:
     if f["mono"]:
         if f["serif"]:  # slabs first, so the cell fit condenses them with the letter: every advance stays 600
             gs = serif.serifize(gs, weight, is_italic)
-        gs = unweld.unweld(gs)  # before the cell fit too: it keeps welds it is handed
+        gs = unweld.unweld(rare.rebuild(gs, is_italic))  # before the cell fit too: it keeps welds it is handed
         gs = mono.monospace(gs, weight, f["dyslexic"])
     else:
         gs = proportional.proportionalize(gs, family)
         if f["serif"]:
             gs = serif.serifize(gs, weight, is_italic)
+        gs = rare.rebuild(gs, is_italic)
     gs = unweld.unweld(gs)
     if not f["mono"]:
         gs = unweld.tuck_in(gs)

@@ -73,12 +73,18 @@ def nudge(p, near=NEAR, gap=GAP):
             a, b = box[i], box[j]
             if a[0] - b[2] > 2 * near or b[0] - a[2] > 2 * near or a[1] - b[3] > 2 * near or b[1] - a[3] > 2 * near:
                 continue
-            z = intersect(embolden(parts[i], near), embolden(parts[j], near))
+            try:
+                z = intersect(embolden(parts[i], near), embolden(parts[j], near))
+            except PathOpsError:
+                continue  # skia cannot say: leave this pair as it is
             if not is_empty(z):
                 welds[i, j] = _mid(z)
     if not welds:
         return None
-    out = _step(parts, welds, gap - near)
+    try:
+        out = _step(parts, welds, gap - near)
+    except PathOpsError:
+        return None
     return out if topology.of_path(out) == topology.of_path(p) else None
 
 
@@ -222,7 +228,10 @@ def unweld(gs):
                 continue
             if have >= want:
                 # letters and fractions only: a symbol's pieces sit close by design (the C in its ring)
-                q = nudge(g.path) if unicodedata.category(chr(u)) in ("Lu", "Ll", "Lt", "Lo", "Lm", "No") else None
+                try:
+                    q = nudge(g.path) if unicodedata.category(chr(u)) in ("Lu", "Ll", "Lt", "Lo", "Lm", "No") else None
+                except PathOpsError:
+                    q = None
                 if q is not None:
                     new[name] = q
                 break

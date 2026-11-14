@@ -254,7 +254,14 @@ def _shrunk(q, p, a0):
     if not 0.35 * a0 <= a <= 1.001 * a0 or abs(q.area) > 1.01 * a:
         return False
     (p0, p1, p2, p3), (q0, q1, q2, q3) = bounds(p), bounds(q)
-    return q0 >= p0 - 1.5 and q1 >= p1 - 1.5 and q2 <= p2 + 1.5 and q3 <= p3 + 1.5
+    if not (q0 >= p0 - 1.5 and q1 >= p1 - 1.5 and q2 <= p2 + 1.5 and q3 <= p3 + 1.5):
+        return False
+    # no stroke may vanish or wither: the erosion ate one end of a thin diagonal of Light Ѭ and
+    # left a wedge. Scanline by scanline, the same strokes, each at least 0.4 as wide as before.
+    ys = [p1 + (p3 - p1) * (i + 0.5) / 40 for i in range(40)]
+    bad = sum(len(a) != len(b) or any(d - c < 0.4 * (f - e) for (c, d), (e, f) in zip(a, b))
+              for a, b in zip(runs(q, ys), runs(p, ys)))
+    return bad <= 2
 
 
 def _dilated(d):

@@ -447,6 +447,19 @@ def _guarded(p, d, a, name):
     fails = sans.GUARD_FAILS["slab"]
     q = sans.grow_guarded(lambda r: _embolden(r, d, a, name), p, "slab")
     if sans.GUARD_FAILS["slab"] > fails:
+        # a crowd of marks (Ω with breathing, accent and iota) defeats the grow-apart and the glyph
+        # would stay at its input weight, light among heavy letters: retry from spread pieces
+        ps = proportional.pieces(p)
+        for s in (25, 50, 75, 100) if len(ps) > 1 else ():
+            sp = _join(unweld.spread(ps, s))
+            sans.GUARD_FAILS["slab"] = fails
+            q2 = sans.grow_guarded(lambda r: _embolden(r, d, a, name), sp, "slab")
+            if sans.GUARD_FAILS["slab"] == fails:
+                try:
+                    return _reopen(q2, sp, d, d * a, name)
+                except pathops.PathOpsError:
+                    return q2
+        sans.GUARD_FAILS["slab"] = fails + 1
         UNGROWN.append(name)
         return q
     try:  # after the guard: the slot may cut base ink where the base's own gap is under GAP

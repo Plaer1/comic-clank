@@ -39,7 +39,7 @@ def test_stems(cc):
     for ch in "lH":
         assert _stem(cc, ch) == pytest.approx(tgt, rel=0.05), ch
     assert _stem(cc, "o") == pytest.approx(tgt, rel=0.10)  # Fira's o runs heavy; the bar thickening adds to its curve
-    assert K.latin_stem("Regular", 1.0) == pytest.approx(63 + 2 * 12.5)
+    assert K.latin_stem("Regular", 1.0) == pytest.approx(C.stem("Regular", True))  # Dyslexic: its mid-height wedge stem
     assert K.latin_stem("Bold", 0.0) == pytest.approx(C.stem("Bold", flat=True)) and K.xh_target(0.0) == C.XH
 
 

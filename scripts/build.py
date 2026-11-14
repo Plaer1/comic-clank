@@ -9,7 +9,7 @@ import os
 import re
 import subprocess
 import sys
-from concurrent.futures import ProcessPoolExecutor
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -52,12 +52,22 @@ def hint(otf, ttf):
     font.save(ttf.with_suffix(".woff2"))
 
 
+def _fresh(p, since):
+    return since and p.exists() and p.stat().st_mtime > since
+
+
 def build_style(args):
-    families, weight, italic, ufo_only, resume, refont = args
+    families, weight, italic, ufo_only, resume, refont, since = args
     done = []
     for fam in families:
         stem = C.file_stem(fam, weight, italic)
         otf, ttf = FONT_DIR / fam / f"{stem}.otf", FONT_DIR / fam / f"{stem}.ttf"
+        # a retry after a crash: what this run already finished stays
+        made = _fresh(UFO_DIR / f"{stem}.ufo" / "glyphs" / "contents.plist", since)
+        if made and (ufo_only or (_fresh(ttf.with_suffix(".woff2"), since) and _fresh(otf, since))):
+            done.append(stem)
+            continue
+        refont = refont or made
         if resume and otf.exists() and ttf.exists():  # hinting is the last step: fpgm marks a finished font
             if b"fpgm" not in ttf.read_bytes()[:4096] or not ttf.with_suffix(".woff2").exists():
                 hint(otf, ttf)
@@ -91,16 +101,43 @@ def main():
     ap.add_argument("--resume", action="store_true", help="keep fonts that are already built and hinted")
     ap.add_argument("--refont", action="store_true", help="recompile fonts from the UFOs in build/ufo; skip the pipeline")
     ap.add_argument("-j", "--jobs", type=int, default=6)
+    ap.add_argument("--since", type=float, default=0.0, help="keep glyph sets and fonts newer than this epoch time")
+    ap.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
     fams = a.family or list(C.FAMILIES)
     styles = [(w, it) for w, it in C.STYLES
               if (not a.weight or w in a.weight)
               and not (a.upright and it) and not (a.italic and not it)]
     UFO_DIR.mkdir(parents=True, exist_ok=True)
-    jobs = [(fams, w, it, a.ufo_only, a.resume, a.refont) for w, it in styles]  # one process per style: shares base cache
-    with ProcessPoolExecutor(max_workers=a.jobs) as ex:
-        for done in ex.map(build_style, jobs):
-            print("built", *done)
+    if a.child:  # one style, in this process
+        w, it = styles[0]
+        print("built", *build_style((fams, w, it, a.ufo_only, a.resume, a.refont, a.since)), flush=True)
+        return
+    # One process per style (they share the base cache across families). skia now and then
+    # takes a process down with a segmentation fault: only that style is lost, and it is run
+    # again, keeping what it had finished. Three tries, then the run fails.
+    since = a.since or time.time()
+    todo, flags = list(styles), [x for x, on in (("--ufo-only", a.ufo_only), ("--resume", a.resume), ("--refont", a.refont)) if on]
+    for attempt in range(3):
+        running, failed, queue = [], [], list(todo)
+        while queue or running:
+            while queue and len(running) < a.jobs:
+                w, it = queue.pop(0)
+                cmd = [sys.executable, __file__, "--child", "-w", w, "--italic" if it else "--upright", "--since", str(since),
+                       *flags, *(x for fam in fams for x in ("-f", fam))]
+                running.append(((w, it), subprocess.Popen(cmd)))
+            time.sleep(1)
+            for job in list(running):
+                code = job[1].poll()
+                if code is not None:
+                    running.remove(job)
+                    if code:
+                        print(f"style {C.style_name(*job[0])} exited {code} (try {attempt + 1})", flush=True)
+                        failed.append(job[0])
+        todo = failed
+        if not todo:
+            return
+    sys.exit(f"styles failed three times: {[C.style_name(*t) for t in todo]}")
 
 
 if __name__ == "__main__":
