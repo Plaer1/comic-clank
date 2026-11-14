@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.png">
-    <img src="docs/img/hero.png" alt="Comic Clank, with the Clank eye in a gold burst. 8 families, 80 fonts, code ligatures, OFL 1.1." width="100%">
+    <img src="docs/img/hero.png" alt="Comic Clank, with the Clank eye in a gold burst. 8 families, 80 fonts, code ligatures, 4+ formats." width="100%">
   </picture>
 </p>
 

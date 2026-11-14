@@ -125,7 +125,7 @@ def paper(w, h, title, dark=False):
     b += shadowed("Sans", "Bold", title, 176 * s, 64 * s, oy + 262 * s, fg, ORANGE, 8 * s)
     shade = "#000000" if dark else INK
     b += tags(["8 families", "80 fonts"], 74 * s, oy + 416 * s, 58 * s, (YELLOW, ORANGE), NIGHT, shade, 2.5, 30 * s, 34 * s, 18 * s)
-    b += tags(["code ligatures", "OFL 1.1"], 74 * s, oy + 556 * s, 58 * s, (ORANGE, YELLOW), NIGHT, shade, -2.5, 30 * s, 34 * s, 18 * s)
+    b += tags(["code ligatures", "4+ formats"], 74 * s, oy + 556 * s, 58 * s, (ORANGE, YELLOW), NIGHT, shade, -2.5, 30 * s, 34 * s, 18 * s)
     return b, dots("d1", ORANGE if not dark else YELLOW, 24 * s, 4.6 * s, 0.35 if not dark else 0.16)
 
 
