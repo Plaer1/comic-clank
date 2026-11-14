@@ -89,16 +89,6 @@ def burst(cx, cy, r_out, r_in, n, fill, turn=0.0):
     return f'<polygon points="{" ".join(pts)}" fill="{fill}"/>'
 
 
-def chips(items, x, y, size, fill, text_fill, gap=14, pad=18, fam="Mono", weight="Medium"):
-    out = ""
-    for s in items:
-        w = width(fam, weight, s, size)
-        out += f'<rect x="{x}" y="{y - size * 1.12}" width="{w + 2 * pad}" height="{size * 1.75}" rx="{size * 0.875}" fill="{fill}"/>'
-        out += t(fam, weight, s, size, x + pad, y + size * 0.1, text_fill)
-        x += w + 2 * pad + gap
-    return out
-
-
 def tags(items, x, y, size, fill, text_fill, shade, tilt=2.5, gap=26, pad=30, skew=16):
     """Pills as comic caption tags: slanted ends, a block shadow, each tilted the other way."""
     out = ""
@@ -121,8 +111,6 @@ def save(name, w, h, body, defs=""):
     print(OUT / f"{name}.png")
 
 
-STATS = ["8 families", "5 weights", "italics", "80 fonts", "code ligatures", "OFL 1.1"]
-TAG = "A comic-hand type family for prose, code and tired eyes."
 
 
 def paper(w, h, title, dark=False):
@@ -150,7 +138,7 @@ def ink(w, h):
     b += f'<rect x="500" y="372" width="700" height="150" rx="18" fill="#22212A"/>'
     b += t("Mono", "Regular", "if (clank != null) => ship();", 33, 528, 432, CREAM)
     b += t("Mono", "Regular", "// -> www.  <=  >=  ===  |>", 33, 528, 486, GREY)
-    b += chips(["Sans", "Serif", "Mono", "Slab", "Dyslexic"], 500, 580, 24, ORANGE, NIGHT)
+    b += tags(["Sans", "Serif", "Mono", "Slab", "Dyslexic"], 500, 590, 28, (YELLOW, ORANGE, YELLOW, ORANGE, YELLOW), NIGHT, "#000000", 2.5, 16, 20, 10)
     return b, dots("d2", "#FFFFFF", 26, 2.2, 0.07)
 
 
