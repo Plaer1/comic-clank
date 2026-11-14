@@ -102,7 +102,7 @@ def chips(items, x, y, size, fill, text_fill, gap=14, pad=18, fam="Mono", weight
 def tags(items, x, y, size, fill, text_fill, shade, tilt=2.5, gap=26, pad=30, skew=16):
     """Pills as comic caption tags: slanted ends, a block shadow, each tilted the other way."""
     out = ""
-    for i, s in enumerate(items):
+    for i, (s, fill) in enumerate(zip(items, fill)):   # fill: one colour per tag
         w = width("Sans", "Bold", s, size) + 2 * pad
         h, top = size * 1.7, y - size * 1.16
         box = f"{x + skew},{top} {x + w + skew},{top} {x + w},{top + h} {x},{top + h}"
@@ -129,16 +129,15 @@ def paper(w, h, title, dark=False):
     """The name with a block shadow, the eye in a yellow burst. Light on paper, or dark."""
     s = min(h / 640, w / 1600)
     oy = (h - 640 * s) / 2          # the 1600 x 640 layout, scaled to fit and centred
-    cx, cy = w * 0.81, oy + 300 * s
+    cx, cy = w * 0.835, oy + 300 * s
     bg, fg, disc = (NIGHT, CREAM, "#22212A") if dark else (PAPER, INK, PAPER)
     b = f'<rect width="{w}" height="{h}" fill="{bg}"/><rect x="{w * 0.56}" y="0" width="{w * 0.44}" height="{h}" fill="url(#d1)"/>'
-    b += burst(cx, cy, 250 * s, 205 * s, 18, YELLOW, 0.1) + f'<circle cx="{cx}" cy="{cy}" r="{170 * s}" fill="{disc}"/>'
-    b += t("Sans", "Bold", EYE, 285 * s, cx, cy + 92 * s, "#FFFFFF" if dark else INK, "middle")  # one colour: white on the gold burst
-    b += shadowed("Sans", "Bold", title, 150 * s, 70 * s, oy + 232 * s, fg, ORANGE, 7 * s)
-    b += t("Sans", "Medium", TAG, 34 * s, 74 * s, oy + 304 * s, fg)
+    b += burst(cx, cy, 232 * s, 190 * s, 18, YELLOW, 0.1) + f'<circle cx="{cx}" cy="{cy}" r="{158 * s}" fill="{disc}"/>'
+    b += t("Sans", "Bold", EYE, 264 * s, cx, cy + 86 * s, "#FFFFFF" if dark else INK, "middle")  # one colour: white on the gold burst
+    b += shadowed("Sans", "Bold", title, 176 * s, 64 * s, oy + 262 * s, fg, ORANGE, 8 * s)
     shade = "#000000" if dark else INK
-    b += tags(["8 families", "80 fonts"], 78 * s, oy + 430 * s, 46 * s, YELLOW, NIGHT, shade, 2.5, 26 * s, 30 * s, 16 * s)
-    b += tags(["code ligatures", "OFL 1.1"], 78 * s, oy + 546 * s, 46 * s, ORANGE, NIGHT, shade, -2.5, 26 * s, 30 * s, 16 * s)
+    b += tags(["8 families", "80 fonts"], 74 * s, oy + 416 * s, 58 * s, (YELLOW, ORANGE), NIGHT, shade, 2.5, 30 * s, 34 * s, 18 * s)
+    b += tags(["code ligatures", "OFL 1.1"], 74 * s, oy + 556 * s, 58 * s, (ORANGE, YELLOW), NIGHT, shade, -2.5, 30 * s, 34 * s, 18 * s)
     return b, dots("d1", ORANGE if not dark else YELLOW, 24 * s, 4.6 * s, 0.35 if not dark else 0.16)
 
 
