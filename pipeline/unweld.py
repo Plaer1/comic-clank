@@ -78,15 +78,23 @@ def nudge(p, near=NEAR, gap=GAP):
     def dot(i):  # a round blob: about as wide as tall, and filling its box like a disc does
         x0, y0, x1, y1 = box[i]
         w, h = x1 - x0, y1 - y0
-        return 0.7 < w / max(h, 1) < 1.45 and abs(parts[i].area) > 0.68 * w * h
+        return 0.3 < w / max(h, 1) < 1.45 and abs(parts[i].area) > (0.68 if w > 0.7 * h else 0.55) * w * h  # or a quote stroke
     order = sorted((i for i in range(len(parts)) if dot(i)), key=lambda i: box[i][0])
     for a, b in zip(order, order[1:]):
         (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) = box[a], box[b]
         wa, ha, wb, hb = ax1 - ax0, ay1 - ay0, bx1 - bx0, by1 - by0
         alike = 0.6 < wa * ha / max(wb * hb, 1) < 1.6
         level = min(ay1, by1) - max(ay0, by0) > 0.6 * min(ha, hb)
-        need = DOT_GAP * min(wa, wb) - (bx0 - ax1)
-        if alike and level and need > 1 and bx0 - ax1 < min(wa, wb):  # (further apart: not one mark)
+        need = 0.0
+        if alike and level and bx0 - ax1 < min(wa, wb):  # (further apart: not one mark)
+            # measured on the outlines, not the boxes: slanted strokes overlap in their boxes
+            white = DOT_GAP * min(wa, wb)
+            try:
+                while need < 90 and not is_empty(intersect(embolden(parts[a], white / 2), embolden(translate(parts[b], need), white / 2))):
+                    need += 4
+            except PathOpsError:
+                need = 0.0
+        if need > 1:
             def mate(i, ref):  # another dot of the same mark: same size, same height
                 x0, y0, x1, y1 = box[i]
                 return 0.6 < (x1 - x0) * (y1 - y0) / max(wa * ha, 1) < 1.6 and min(y1, ref[3]) - max(y0, ref[1]) > 0.6 * min(y1 - y0, ha)
