@@ -1,6 +1,10 @@
 # Upstream provenance
 
-Pinned upstream revisions studied for Comic Clank. No upstream files ship in this repository yet; this record is updated with exact glyphs and files when any upstream material is adapted.
+Pinned upstream revisions the build uses. The inputs are copied unchanged into [`sources/upstream/`](../sources/upstream/), each with its licence text and a `PIN` file holding the revision. The build reads only those copies.
+
+`sources/derived/comic-neue/` holds Medium and SemiBold instances cut from Comic Neue's own sources by `scripts/make_neue_weights.py`. They are Modified Versions under OFL-1.1 and carry no Reserved Font Name.
+
+Comic Mono is listed for its monospacing approach only: no code or outlines from it are in the build.
 
 | Upstream | Revision (commit date) | License | Copyright |
 |---|---|---|---|

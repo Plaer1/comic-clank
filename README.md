@@ -115,10 +115,10 @@ The images on this page come from `scripts/make_branding.py` (needs ImageMagick)
 
 ## Credits
 
-Comic Clank builds on [Comic Neue](https://github.com/crozynski/comicneue) (OFL 1.1), [Fira Code](https://github.com/tonsky/FiraCode) (OFL 1.1) and [OpenDyslexic](https://opendyslexic.org) (OFL 1.1), and learned its monospacing from [Comic Mono](https://github.com/dtinth/comic-mono-font) and [Comic Shanns](https://github.com/shannpersand/comic-shanns) (MIT). Full credits are in [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md). License texts and pinned upstream revisions are in [licenses/](licenses/).
+Comic Clank is built from [Comic Neue](https://github.com/crozynski/comicneue) (SIL OFL 1.1), [Fira Code](https://github.com/tonsky/FiraCode) (SIL OFL 1.1) and [OpenDyslexic](https://opendyslexic.org) (SIL OFL 1.1, Reserved Font Name "OpenDyslexic"; Comic Clank does not use that name). [Comic Mono](https://github.com/dtinth/comic-mono-font) and [Comic Shanns](https://github.com/shannpersand/comic-shanns) (MIT) were studied for their monospacing approach; no code or outlines are used. Full credits are in [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md); pinned upstream copies with their licence texts are in [sources/upstream/](sources/upstream/) and [licenses/](licenses/).
 
 ## License
 
-SIL Open Font License 1.1. See [OFL.txt](OFL.txt) and [FONTLOG.txt](FONTLOG.txt).
+SIL Open Font License 1.1. The full licence is in [OFL.txt](OFL.txt), with copies in each family folder under [fonts/](fonts/). The font files carry the notice in their name tables. Upstream licence texts: [licenses/](licenses/).
 
 <p align="center"><img src="docs/img/social-pop.png" alt="Comic Clank!" width="70%"></p>
