@@ -33,7 +33,7 @@ from pathops import PathOpsError
 from .dynamics import components
 from .topology import REDRAWN, of_path
 from .geom import (Path, _stroked, bounds, clean, difference, embolden, intersect, is_empty, rect,
-                   remap, scale, translate, union)
+                   remap, scale, thin, translate, union)
 
 ADV = C.MONO_ADV
 ROOM = 530        # widest ink before condensing (mockup value: 35 units each side)
@@ -521,6 +521,26 @@ class _Fitter:
             u = _shear(g.path, -self.tan)
             k = min(1.0, (ADV - MARGIN) / (x1 - x0))
             u = remap(u, lambda x, y: (x * k, y))
+            # squeezed hard at a heavy weight, the letter's counter closes (Dyslexic Mono Ἇ: a solid
+            # wedge). The squeezed outline is thinned until its counters are back at 0.6 of their
+            # squeezed size, as long as pieces and holes stay as they are.
+            def holes(v):
+                cs = [c for c in clean(v).contours]
+                out = max(cs, key=lambda c: abs(c.area)).clockwise if cs else None
+                return sum(abs(c.area) for c in cs if c.clockwise != out)
+            want, t0 = 0.6 * k * holes(g.path), of_path(u)
+            if k < 0.9 and want > 0:
+                u0 = u
+                for d in (6, 12, 18, 26, 34):
+                    if holes(u) >= want:
+                        break
+                    try:
+                        v = thin(u0, d)
+                    except PathOpsError:
+                        break
+                    if of_path(v) != t0:
+                        break
+                    u = v
             p = _shear(u, self.tan)
             x0, _, x1, _ = self.ink(p)
             r = g.with_(path=translate(p, (ADV - x0 - x1) / 2), adv=ADV)

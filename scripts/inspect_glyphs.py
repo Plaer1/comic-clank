@@ -73,7 +73,7 @@ def _sig(p, box):
 
 
 def _near(p, r=4):
-    parts = components(p)
+    parts = [c for c in components(p) if abs(c.area) >= topology.DUST]  # specks go at compile (pipeline/dust.py)
     box = [bounds(c) for c in parts]
     for i in range(len(parts)):
         for j in range(i + 1, len(parts)):

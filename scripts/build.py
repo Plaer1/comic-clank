@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from fontTools.ttLib import TTFont  # noqa: E402
 
-from pipeline import assemble, config as C, family, polish  # noqa: E402
+from pipeline import assemble, config as C, family, polish, unweld  # noqa: E402
 
 BUILD = Path(os.environ.get("CC_BUILD_DIR", ROOT / "build"))  # per-worker build dirs avoid races
 UFO_DIR = BUILD / "ufo"
@@ -77,6 +77,9 @@ def build_style(args):
         if not (refont and path.exists()):  # --refont: recompile the UFO already built (build-step changes only)
             # polish last and only here: it is slow, and stage tests don't need it
             gs = polish.polish(family.build(fam, weight, italic), jobs=2)
+            # once more on the refitted curves: skia cannot always judge the raw outlines, and a
+            # pair it could not measure before the polish stays 3 units apart (fraction figures)
+            gs = unweld.dehair(unweld.unweld(gs))
             ufo = assemble.to_ufo(gs, fam, weight, italic)
             ufo.save(path, overwrite=True)
         if not ufo_only:

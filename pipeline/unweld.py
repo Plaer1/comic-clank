@@ -18,8 +18,10 @@ from pathops import PathOpsError
 
 GAP = 18                 # white left between two pieces that were welded
 NEAR = 7                 # pieces closer than 2 * NEAR count as welded (dieresis dots 10 apart read as a bar)
+DOT_GAP = 0.33           # white between two dots of a mark, x the dot's width, at least
 OVERHANG = 25            # units a mark may hang past its letter's own reach into the next cell
 DEPTHS = (2, 4, 6, 8, 11, 14, 18, 23, 30, 38, 48, 60)  # deep ones: Slab weight welds a dot half into its stem
+HAIRS = []               # glyphs dehair cleaned (last run)
 LEFT = {}                # glyph name -> (pieces, wanted): welds this pass could not open (last run)
 
 
@@ -63,10 +65,39 @@ def _step(parts, welds, gap):
 def nudge(p, near=NEAR, gap=GAP):
     """Pieces closer than 2 * near weld in the curve refit or at small sizes (Bold l and its
     middle dot): step them apart. None when nothing is that close."""
-    parts = components(p)
+    every = components(p)
+    parts = [c for c in every if abs(c.area) >= topology.DUST]  # specks are no pieces: they go
     if len(parts) < 2:
         return None
     box = [bounds(c) for c in parts]
+    # two dots side by side (dieresis, the three of an ellipsis): the weight stages grow the dots
+    # and eat the white between them, and under a third of a dot it reads as a bar (ü as ū) at
+    # text sizes. Each such pair is moved apart, half the missing white to either side.
+    moved = False
+
+    def dot(i):  # a round blob: about as wide as tall, and filling its box like a disc does
+        x0, y0, x1, y1 = box[i]
+        w, h = x1 - x0, y1 - y0
+        return 0.7 < w / max(h, 1) < 1.45 and abs(parts[i].area) > 0.68 * w * h
+    order = sorted((i for i in range(len(parts)) if dot(i)), key=lambda i: box[i][0])
+    for a, b in zip(order, order[1:]):
+        (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) = box[a], box[b]
+        wa, ha, wb, hb = ax1 - ax0, ay1 - ay0, bx1 - bx0, by1 - by0
+        alike = 0.6 < wa * ha / max(wb * hb, 1) < 1.6
+        level = min(ay1, by1) - max(ay0, by0) > 0.6 * min(ha, hb)
+        need = DOT_GAP * min(wa, wb) - (bx0 - ax1)
+        if alike and level and need > 1 and bx0 - ax1 < min(wa, wb):  # (further apart: not one mark)
+            def mate(i, ref):  # another dot of the same mark: same size, same height
+                x0, y0, x1, y1 = box[i]
+                return 0.6 < (x1 - x0) * (y1 - y0) / max(wa * ha, 1) < 1.6 and min(y1, ref[3]) - max(y0, ref[1]) > 0.6 * min(y1 - y0, ha)
+            for i in order[:order.index(b)]:
+                if mate(i, box[a]):
+                    parts[i] = translate(parts[i], -need / 2)   # this dot and the dots left of it
+            for i in order[order.index(b):]:
+                if mate(i, box[a]):
+                    parts[i] = translate(parts[i], need / 2)
+            box = [bounds(c) for c in parts]
+            moved = True
     welds = {}
     for i in range(len(parts)):
         for j in range(i + 1, len(parts)):
@@ -80,7 +111,12 @@ def nudge(p, near=NEAR, gap=GAP):
             if not is_empty(z):
                 welds[i, j] = _mid(z)
     if not welds:
-        return None
+        if not moved and len(parts) == len(every):
+            return None
+        out = Path()
+        for c in parts:
+            out.addPath(c)
+        return clean(out)
     # a piece that sits inside another (the C in ©, the figure in its ring) cannot step away:
     # any way it goes it nears the ring. It is drawn a little smaller about its own middle.
     small = {}
@@ -202,6 +238,26 @@ def tuck_in(gs):
         if left or right:
             new[name] = g.with_(path=translate(g.path, left), adv=g.adv + left + right)
     return gs.mapped(lambda g: new.get(g.name, g))
+
+
+def dehair(gs, r=4.0, least=0.006):
+    """Hairlines: ink thinner than 2 r (a stray loop on an arm, a sliver left by a boolean).
+    No stroke in these fonts is that thin. A glyph that loses more than `least` of its ink to
+    an opening by r has one: it gets the opened outline (corners round by r, nothing else moves)."""
+    new = {}
+    for name, g in gs.items():
+        if is_empty(g.path):
+            continue
+        try:
+            p = clean(g.path)
+            q = clean(embolden(thin(p, r), r))
+            a = abs(p.area)
+            if a > 0 and least < 1 - abs(q.area) / a < 0.15 and topology.of_path(q) == topology.of_path(p):
+                new[name] = q
+        except PathOpsError:
+            continue
+    HAIRS[:] = sorted(new)
+    return gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g)
 
 
 def wanted(gs, by, u, pieces):
