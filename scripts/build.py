@@ -79,7 +79,9 @@ def build_style(args):
             gs = polish.polish(family.build(fam, weight, italic), jobs=2)
             # once more on the refitted curves: skia cannot always judge the raw outlines, and a
             # pair it could not measure before the polish stays 3 units apart (fraction figures)
-            gs = unweld.dehair(unweld.unweld(gs))
+            gs = unweld.unbubble(unweld.dehair(unweld.unweld(gs)))
+            if not C.FAMILIES[fam]["mono"]:
+                gs = unweld.tuck_in(gs)  # a mark that stepped left gets its room again
             ufo = assemble.to_ufo(gs, fam, weight, italic)
             ufo.save(path, overwrite=True)
         if not ufo_only:

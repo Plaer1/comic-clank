@@ -538,7 +538,10 @@ class _Fitter:
                         v = thin(u0, d)
                     except PathOpsError:
                         break
-                    if of_path(v) != t0:
+                    # never at the cost of a piece: the tonos of Light Ό was thinned to a sliver
+                    if of_path(v) != t0 or d > 0.22 * self.stem or any(
+                            abs(c.area) < 0.6 * abs(o.area) for c, o in zip(sorted(components(v), key=lambda c: bounds(c)),
+                                                                           sorted(components(u0), key=lambda c: bounds(c)))):
                         break
                     u = v
             p = _shear(u, self.tan)

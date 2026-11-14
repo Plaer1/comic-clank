@@ -122,8 +122,12 @@ def nudge(p, near=NEAR, gap=GAP):
     small = {}
     for (i, j) in list(welds):
         a, b = (i, j) if abs(parts[i].area) < abs(parts[j].area) else (j, i)
-        (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) = box[a], box[b]
-        if ax0 >= bx0 and ay0 >= by0 and ax1 <= bx1 and ay1 <= by1:
+        ax0, ay0, ax1, ay1 = box[a]
+        cs = list(parts[b].contours)
+        outer = max(cs, key=lambda c: abs(c.area)).clockwise
+        inside = any(c.clockwise != outer and c.bounds[0] <= ax0 and c.bounds[1] <= ay0 and c.bounds[2] >= ax1
+                     and c.bounds[3] >= ay1 for c in cs)   # in one of its counters, not just within its box
+        if inside:
             small[a] = max(0.85, 1 - 2 * (gap - near) / max(min(ax1 - ax0, ay1 - ay0), 1.0))
             del welds[i, j]
     for a, k in small.items():
@@ -252,11 +256,54 @@ def dehair(gs, r=4.0, least=0.006):
             p = clean(g.path)
             q = clean(embolden(thin(p, r), r))
             a = abs(p.area)
-            if a > 0 and least < 1 - abs(q.area) / a < 0.15 and topology.of_path(q) == topology.of_path(p):
+            tp, tq = topology.of_path(p), topology.of_path(q)
+            lost = 1 - abs(q.area) / a if a > 0 else 0
+            # an opening only takes ink away. skia's offsets now and then return something else (they
+            # filled a wedge into ϝ and cut its tail): the result must lie inside the glyph, in its box
+            inside = abs(difference(q, embolden(p, 0.75)).area) < 0.002 * a and all(
+                abs(u - v) <= r + 1 for u, v in zip(bounds(q), bounds(p)))
+            # same pieces and holes; or one hole fewer for very little ink: a counter walled by a hairline loop
+            if tp and tq and inside and least < lost < 0.15 and (tq == tp or (tq[0] == tp[0] and tq[1] == tp[1] - 1 and lost < 0.04)):
                 new[name] = q
         except PathOpsError:
             continue
     HAIRS[:] = sorted(new)
+    return gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g)
+
+
+def unbubble(gs, most=6000.0):
+    """A counter the upstream drawing does not have, walled by a thin loop (the bubble on the arm of
+    the SemiBold Italic combining r): the hole is filled. Only small holes, only where no upstream
+    master draws that many."""
+    ok, new, by = topology.also_ok(), {}, gs.by_unicode()
+    ref = dict(topology.reference())
+    for u, ch in zip(range(0x363, 0x370), "aeioucdhmrtvx"):  # combining small letters: drawn here from our own letters
+        t = topology.of_path(gs[by[ord(ch)]].path) if ord(ch) in by else None
+        if t:
+            ref[u] = t
+    for name, g in gs.items():
+        u = g.unicodes[0] if g.unicodes else None
+        if u not in ref or u in topology.REDRAWN or any(a <= u <= b for a, b in topology.EXEMPT) or is_empty(g.path):
+            continue
+        try:
+            p = clean(g.path)
+            t = topology.of_path(p)
+            if not t or t[1] <= ref[u][1] or t in ok.get(u, ()) or t[0] != ref[u][0]:
+                continue
+            cs = list(p.contours)
+            outer = max(cs, key=lambda c: abs(c.area)).clockwise
+            holes = sorted((c for c in cs if c.clockwise != outer), key=lambda c: abs(c.area))
+            drop = [c for c in holes[:t[1] - ref[u][1]] if abs(c.area) < most]
+            if len(drop) != t[1] - ref[u][1]:
+                continue
+            q = Path()
+            for c in cs:
+                if not any(c is d for d in drop):
+                    c.draw(q.getPen())
+            if topology.of_path(q) == (t[0], ref[u][1]):
+                new[name] = q
+        except PathOpsError:
+            continue
     return gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g)
 
 
@@ -295,10 +342,15 @@ def unweld(gs):
             if not want or not have:
                 continue
             if have >= want:
-                try:
-                    q = nudge(g.path)
-                except PathOpsError:
-                    q = None
+                q, path = None, g.path
+                for _ in range(3):  # stepping away from one neighbour can near the next (a fraction bar)
+                    try:
+                        r = nudge(path)
+                    except PathOpsError:
+                        r = None
+                    if r is None:
+                        break
+                    q = path = r
                 if q is not None:
                     new[name] = q
                 break
