@@ -754,8 +754,8 @@ def _sound(q, src, ch, strict=False):
         return a == (2, b[1])
     if ch == "0":
         return a == (b[0] + 1, b[1])
-    if a != b and len(ch) == 1 and (a == topology.reference().get(ord(ch)) or a in topology.also_ok().get(ord(ch), ())):
-        return True  # a shape an upstream master draws: Bold closes the bowl of @, the instanced weights sit between
+    if a != b and a[0] == b[0] and len(ch) == 1 and (a == topology.reference().get(ord(ch)) or a in topology.also_ok().get(ord(ch), ())):
+        return True  # a counter an upstream master also closes (Bold: the bowl of @). Pieces must match: fused stems of ¶ don't pass
     if not strict and a[1] == b[1] and a[0] == b[0] - 1 and set(unicodedata.normalize("NFD", ch)) & BELOW:
         return True  # a cedilla, ogonek, comma or iota below may join the foot it hangs from
     return a == b

@@ -24,3 +24,8 @@ Acknowledgements
 ChangeLog
 ---------
 0.1 (2026) - First generated family.
+0.2 (2026-11) - Medium and SemiBold; Serif Mono, Slab, Slab Serif; hinting; WOFF2.
+  Dyslexic families redrawn. All combining marks U+0300-036F. Outline audit of
+  every glyph: welded accents separated, marks kept inside their cell, three
+  slips of the Comic Neue release corrected (t cedilla, italic three quarters,
+  Regular Italic eth), six two-letter Cyrillic glyphs set from whole letters.
