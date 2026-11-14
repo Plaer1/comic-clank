@@ -54,6 +54,7 @@ T_REL, T_MIN, T_MAX = 0.12, 15.0, 60.0  # node matching: worst cost of a match, 
 SNAP_REF, SNAP = 0.1, 0.25      # a knot lands on a node this close (share of the stretch): for Regular's nodes, others
 SNAP_MIN = 2.0
 EPS = 0.05
+FIT = float(os.environ.get('COMPAT_FIT', 0.5))  # polish's fit tolerances times this, where a master's extra nodes are fitted over
 PART = 0.5                      # a cut segment's tidy handles may move it this far; else its points are just rounded
 REPORT = {}
 STATS = {}
@@ -127,7 +128,7 @@ class _C:
             S.append(S[-1] + abs(D[(k + 1) % len(D)] - D[k]))
         self.D, self.S, self.per, self.par = D, S, S[-1], par
         self.pos = [S[k] for k in at]
-        if self.per < 1 or any(b - a < EPS for a, b in zip(self.pos, self.pos[1:] + [self.per])):
+        if self.per < 1 or any(b <= a for a, b in zip(self.pos, self.pos[1:] + [self.per])):
             raise _Fail("degenerate segment")
         self.tin = [_dir_in(segs[i - 1]) for i in range(self.n)]
         self.tout = [_dir_out(s) for s in segs]
@@ -176,7 +177,7 @@ class _C:
 
     def inside(self, a, b):
         """Nodes strictly between arcs a and b, as knots in outline order."""
-        out = [(p + w, i) for w in (0.0, self.per) for i, p in enumerate(self.pos) if a + EPS < p + w < b - EPS]
+        out = [(p + w, i) for w in (0.0, self.per) for i, p in enumerate(self.pos) if a + 1e-9 < p + w < b - 1e-9]
         return sorted(out)
 
     def free(self, t, a, b):
@@ -212,7 +213,12 @@ class _C:
         arcs, raw = self.samples(ka[0], kb[0])
         t0, c0, g0 = self._way(ka, True)
         t1, c1, g1 = self._way(kb, False)
-        seg = P._one(raw, self.kp(ka), self.kp(kb), t0, t1, c0, c1, g0, g1)
+        keep = P.TOL, P.TOL_SNAP, P.TOL_TRUE
+        P.TOL, P.TOL_SNAP, P.TOL_TRUE = (x * FIT for x in keep)
+        try:
+            seg = P._one(raw, self.kp(ka), self.kp(kb), t0, t1, c0, c1, g0, g1)
+        finally:
+            P.TOL, P.TOL_SNAP, P.TOL_TRUE = keep
         return seg if type(seg) is tuple else arcs[seg]
 
 
@@ -257,9 +263,9 @@ def _pairs(r, m):
     W = [[T - abs(qr[i] - qm[j]) - ANG * (P._ang(r.tin[i], m.tin[j]) + P._ang(r.tout[i], m.tout[j]))
           for j in range(m.n)] for i in range(r.n)]
     cuts = sorted(((W[i][j], i, j) for i in range(r.n) for j in range(m.n)), reverse=True)[:3 if r.n * m.n <= 4000 else 1]
-    best = (0.0, {})
+    best = (-1e9, {})  # the best pair always counts, however poor: every contour needs a first knot
     for w0, i0, j0 in cuts:
-        if w0 <= 0:
+        if w0 <= 0 and best[1]:
             break
         ri = [(i0 + k) % r.n for k in range(1, r.n)]
         mj = [(j0 + k) % m.n for k in range(1, m.n)]
@@ -285,7 +291,7 @@ def _pairs(r, m):
                 else:
                     b -= 1
             best = (total, got)
-    return best[1]
+    return best[1], W
 
 
 def _solve(cs, match, used, ka, kb, out, depth=0):
@@ -347,12 +353,17 @@ def _align(masters):
     out = [[] for _ in masters]
     for group in zip(*masters):
         r = group[0]
-        match = [None] + [_pairs(r, c) for c in group[1:]]
+        got = [_pairs(r, c) for c in group[1:]]
+        match = [None] + [m for m, _ in got]
+        # first knot: the reference node matched in most masters; a master without a match gives its likeliest node
+        i0 = max(range(r.n), key=lambda i: (sum(i in m for m in match[1:]), min(W[i][m[i]] if i in m else max(W[i]) for m, W in got))) if got else 0
+        for m, W in got:
+            if i0 not in m:
+                j = max(range(len(W[i0])), key=W[i0].__getitem__)
+                m[i0] = j
+                for i in [i for i, x in m.items() if x == j and i != i0]:
+                    del m[i]
         used = [set()] + [set(m.values()) for m in match[1:]]
-        i0 = next((i for i in range(r.n) if all(i in m for m in match[1:])), None)
-        if i0 is None:
-            bad = next((w for w in range(1, len(group)) if not match[w]), None)
-            raise _Fail("no node in common", bad)
         ka = [(r.pos[i0], i0)] + [(c.pos[m[i0]], m[i0]) for c, m in zip(group[1:], match[1:])]
         kb = [(a + c.per, i) for (a, i), c in zip(ka, group)]
         spans = []
@@ -450,7 +461,8 @@ def compatible_paths(paths, rebuild=False):
     rebuild=True that master is redrawn from Regular (how = fallback)."""
     names = [REF] + [w for w in paths if w != REF]
     rep = {"how": "empty", "dev": {}, "rebuilt": {}, "why": {}, "points": (0, 0)}
-    segs = {w: P.segments(paths[w]) for w in names}
+    # zero-length segments carry no shape and have no place along the outline: dropped
+    segs = {w: [[s for s in c if any(z != s[0] for z in s)] for c in P.segments(paths[w])] for w in names}
     if not any(segs.values()):
         return dict(paths), rep
     why, cons = rep["why"], {}
