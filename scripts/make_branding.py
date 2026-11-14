@@ -93,8 +93,8 @@ def chips(items, x, y, size, fill, text_fill, gap=14, pad=18, fam="Mono", weight
     out = ""
     for s in items:
         w = width(fam, weight, s, size)
-        out += f'<rect x="{x}" y="{y - size * 1.05}" width="{w + 2 * pad}" height="{size * 1.75}" rx="{size * 0.9}" fill="{fill}"/>'
-        out += t(fam, weight, s, size, x + pad, y + size * 0.12, text_fill)
+        out += f'<rect x="{x}" y="{y - size * 1.12}" width="{w + 2 * pad}" height="{size * 1.75}" rx="{size * 0.875}" fill="{fill}"/>'
+        out += t(fam, weight, s, size, x + pad, y + size * 0.1, text_fill)
         x += w + 2 * pad + gap
     return out
 
@@ -111,20 +111,21 @@ STATS = ["8 families", "5 weights", "italics", "80 fonts", "code ligatures", "OF
 TAG = "A comic-hand type family for prose, code and tired eyes."
 
 
-def paper(w, h, title, sub=True):
-    """Light: the name with a block shadow, the eye in a yellow burst."""
+def paper(w, h, title, dark=False):
+    """The name with a block shadow, the eye in a yellow burst. Light on paper, or dark."""
     s = min(h / 640, w / 1600)
     oy = (h - 640 * s) / 2          # the 1600 x 640 layout, scaled to fit and centred
     cx, cy = w * 0.81, oy + 300 * s
-    b = f'<rect width="{w}" height="{h}" fill="{PAPER}"/><rect x="{w * 0.56}" y="0" width="{w * 0.44}" height="{h}" fill="url(#d1)"/>'
-    b += burst(cx, cy, 250 * s, 205 * s, 18, YELLOW, 0.1) + f'<circle cx="{cx}" cy="{cy}" r="{170 * s}" fill="{PAPER}"/>'
-    b += t("Sans", "Bold", EYE, 285 * s, cx, cy + 92 * s, INK, "middle")
-    b += shadowed("Sans", "Bold", title, 150 * s, 70 * s, oy + 300 * s, INK, ORANGE, 7 * s)
-    if sub:
-        b += t("Sans", "Medium", TAG, 33 * s, 74 * s, oy + 370 * s, INK)
-        b += chips(STATS[:4], 74 * s, oy + 468 * s, 25 * s, INK, PAPER)
-        b += chips(STATS[4:], 74 * s, oy + 528 * s, 25 * s, ORANGE, INK)
-    return b, dots("d1", ORANGE, 24 * s, 4.6 * s, 0.35)
+    bg, fg, disc = (NIGHT, CREAM, "#22212A") if dark else (PAPER, INK, PAPER)
+    b = f'<rect width="{w}" height="{h}" fill="{bg}"/><rect x="{w * 0.56}" y="0" width="{w * 0.44}" height="{h}" fill="url(#d1)"/>'
+    b += burst(cx, cy, 250 * s, 205 * s, 18, YELLOW, 0.1) + f'<circle cx="{cx}" cy="{cy}" r="{170 * s}" fill="{disc}"/>'
+    b += t("Sans", "Bold", EYE, 285 * s, cx, cy + 92 * s, YELLOW if dark else INK, "middle")
+    b += shadowed("Sans", "Bold", title, 150 * s, 70 * s, oy + 290 * s, fg, ORANGE, 7 * s)
+    b += t("Sans", "Medium", TAG, 34 * s, 74 * s, oy + 362 * s, fg)
+    # pills: the Sans in Bold, large, dark on a light fill (small Mono on a dark pill was unreadable)
+    b += chips(["8 families", "80 fonts"], 74 * s, oy + 468 * s, 34 * s, YELLOW, NIGHT, 16 * s, 24 * s, "Sans", "Bold")
+    b += chips(["code ligatures", "OFL 1.1"], 74 * s, oy + 548 * s, 34 * s, ORANGE, NIGHT, 16 * s, 24 * s, "Sans", "Bold")
+    return b, dots("d1", ORANGE if not dark else YELLOW, 24 * s, 4.6 * s, 0.35 if not dark else 0.16)
 
 
 def ink(w, h):
@@ -237,9 +238,11 @@ def world():
 
 
 def main():
-    b, d = paper(1600, 640, "Comic Clank")
-    save("hero", 1600, 640, b, d)
-    for name, (b, d) in (("social-paper", paper(1280, 640, "Comic Clank")), ("social-ink", ink(1280, 640)),
+    for name, dark in (("hero", False), ("hero-dark", True)):
+        b, d = paper(1600, 640, "Comic Clank", dark)
+        save(name, 1600, 640, b, d)
+    for name, (b, d) in (("social-paper", paper(1280, 640, "Comic Clank")), ("social-paper-dark", paper(1280, 640, "Comic Clank", True)),
+                         ("social-ink", ink(1280, 640)),
                          ("social-pop", pop(1280, 640)), ("social-specimen", specimen(1280, 640))):
         save(name, 1280, 640, b, d)
     for name, fn in (("families", families), ("weights", weights), ("code", code), ("dyslexic", dyslexic), ("world", world)):

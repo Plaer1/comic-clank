@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/img/hero.png" alt="Comic Clank: a comic-hand type family for prose, code and tired eyes. 8 families, 5 weights, italics, 80 fonts, code ligatures, OFL 1.1." width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.png">
+    <img src="docs/img/hero.png" alt="Comic Clank: a comic-hand type family for prose, code and tired eyes. 8 families, 80 fonts, code ligatures, OFL 1.1." width="100%">
+  </picture>
 </p>
 
 # Comic Clank
