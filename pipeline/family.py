@@ -58,13 +58,13 @@ def build(family: str, weight: str, is_italic: bool) -> GlyphSet:
         gs = _base(weight, is_italic, False)
     if f["mono"]:
         if f["serif"]:  # slabs first, so the cell fit condenses them with the letter: every advance stays 600
-            gs = serif.serifize(gs, weight, is_italic)
+            gs = serif.serifize(unweld.unweld(gs), weight, is_italic)  # apart first: a slab fuses a touching mark for good
         gs = unweld.unweld(rare.rebuild(gs, is_italic))  # before the cell fit too: it keeps welds it is handed
         gs = mono.monospace(gs, weight, f["dyslexic"])
     else:
         gs = proportional.proportionalize(gs, family)
         if f["serif"]:
-            gs = serif.serifize(gs, weight, is_italic)
+            gs = serif.serifize(unweld.unweld(gs), weight, is_italic)  # apart first: a slab fuses a touching mark for good
         gs = rare.rebuild(gs, is_italic)
     gs = unweld.unweld(gs)
     if not f["mono"]:

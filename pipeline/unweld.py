@@ -12,12 +12,12 @@ import math
 import unicodedata
 
 from . import topology
-from .geom import Path, bounds, clean, difference, embolden, intersect, is_empty, thin, translate, union
+from .geom import Path, bounds, clean, difference, embolden, intersect, is_empty, remap, thin, translate, union
 from .sans import components
 from pathops import PathOpsError
 
 GAP = 18                 # white left between two pieces that were welded
-NEAR = 4                 # pieces closer than 2 * NEAR count as welded
+NEAR = 7                 # pieces closer than 2 * NEAR count as welded (dieresis dots 10 apart read as a bar)
 OVERHANG = 25            # units a mark may hang past its letter's own reach into the next cell
 DEPTHS = (2, 4, 6, 8, 11, 14, 18, 23, 30, 38, 48, 60)  # deep ones: Slab weight welds a dot half into its stem
 LEFT = {}                # glyph name -> (pieces, wanted): welds this pass could not open (last run)
@@ -81,6 +81,18 @@ def nudge(p, near=NEAR, gap=GAP):
                 welds[i, j] = _mid(z)
     if not welds:
         return None
+    # a piece that sits inside another (the C in ©, the figure in its ring) cannot step away:
+    # any way it goes it nears the ring. It is drawn a little smaller about its own middle.
+    small = {}
+    for (i, j) in list(welds):
+        a, b = (i, j) if abs(parts[i].area) < abs(parts[j].area) else (j, i)
+        (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) = box[a], box[b]
+        if ax0 >= bx0 and ay0 >= by0 and ax1 <= bx1 and ay1 <= by1:
+            small[a] = max(0.85, 1 - 2 * (gap - near) / max(min(ax1 - ax0, ay1 - ay0), 1.0))
+            del welds[i, j]
+    for a, k in small.items():
+        cx, cy = _mid(parts[a])
+        parts[a] = remap(parts[a], lambda x, y, k=k, cx=cx, cy=cy: (cx + (x - cx) * k, cy + (y - cy) * k))
     try:
         out = _step(parts, welds, gap - near)
     except PathOpsError:
@@ -227,9 +239,8 @@ def unweld(gs):
             if not want or not have:
                 continue
             if have >= want:
-                # letters and fractions only: a symbol's pieces sit close by design (the C in its ring)
                 try:
-                    q = nudge(g.path) if unicodedata.category(chr(u)) in ("Lu", "Ll", "Lt", "Lo", "Lm", "No") else None
+                    q = nudge(g.path)
                 except PathOpsError:
                     q = None
                 if q is not None:

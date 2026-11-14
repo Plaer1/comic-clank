@@ -95,6 +95,17 @@ def _apart(ps, d, a):
     return clean(_join(ps))
 
 
+def _cut_apart(ps, d, a):
+    """Each piece grown on its own; the largest keeps all of it, every other is cut GAP clear of the rest."""
+    ps = sorted(ps, key=lambda q: -sans.ink(q))
+    done = [_grow(ps[0], d, a)]
+    for i, q in enumerate(ps[1:], 1):
+        rest = embolden(clean(_join(done + ps[i + 1:])), GAP)
+        g = difference(_grow(q, d, a), rest)
+        done.append(g if not is_empty(g) and len(proportional.pieces(g)) == 1 else difference(q, rest))
+    return clean(_join(done))
+
+
 def _bold(p, d, a, name):
     """Embolden d (vertically d * a); dots, accents and other separate pieces never merge.
     Each step falls back when skia fails; None if nothing sound came out."""
@@ -102,10 +113,15 @@ def _bold(p, d, a, name):
     if len(ps) > 1:
         wide = _try(lambda: _grow(p, d + GAP / 2, a), a0)
         if wide is None or len(proportional.pieces(wide)) < len(ps):
-            bold = _try(lambda: _apart(ps, d, a), a0)
-            for s in (25, 50, 75) if bold is None else ():  # grow-apart failed: start further apart
-                w = _try(lambda: _apart(unweld.spread(ps, s), d, a), a0)
-                if w is not None and len(proportional.pieces(w)) == len(ps):
+            def whole(w):
+                return w is not None and len(proportional.pieces(w)) == len(ps)
+            # skia fuses the pieces on some exact amounts (☺ at SemiBold): a hair more or less, then
+            # the largest piece grown freely with the others cut clear of it, then from spread pieces
+            tries = [lambda dd=dd: _apart(ps, dd, a) for dd in (d, d * 0.97, d * 1.03)] + [lambda: _cut_apart(ps, d, a)] \
+                + [lambda s=s: _apart(unweld.spread(ps, s), d, a) for s in (25, 50, 75)]
+            for fn in tries:
+                w = _try(fn, a0)
+                if whole(w):
                     bold = w
                     break
             if bold is None:

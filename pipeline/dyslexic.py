@@ -385,6 +385,38 @@ def ballast(p, xh, d_top, d_base, d_desc):
     return _banded(p, xh, d_top, d_base, d_desc)
 
 
+MOAT = 0.22  # x stem: white the weight leaves between two pieces of one glyph
+
+
+def ballast_apart(p, xh, d_top, d_base, d_desc, gap):
+    """ballast, piece by piece: the largest piece grows freely, the growth of every other piece
+    stops `gap` short of the rest (grown or not yet). Grown together, a comma or iota fused into the foot above it, the dots
+    of a dieresis into a bar, the dots of ÷ into its bar. One-piece glyphs and crowds: plain."""
+    parts = sorted(sans.components(p), key=lambda c: -area(c))
+    if not 2 <= len(parts) <= 8:
+        return ballast(p, xh, d_top, d_base, d_desc)
+    try:
+        done = []
+        for i, part in enumerate(parts):
+            g = ballast(part, xh, d_top, d_base, d_desc)
+            if i == 0:  # the letter itself always gets its full weight: the marks give way
+                done.append(g)
+                continue
+            rest = Path()
+            for o in done + parts[i + 1:]:
+                rest.addPath(o)
+            cut = difference(g, embolden(clean(rest), gap))
+            # the piece must survive whole: if the others crowd it out, it keeps its ungrown shape
+            done.append(cut if not is_empty(cut) and topology.of_path(cut) == topology.of_path(part) and area(cut) >= 0.85 * area(part) else part)
+        out = Path()
+        for g in done:
+            out.addPath(g)
+        out = clean(out)
+        return out if topology.of_path(out) == topology.of_path(p) else ballast(p, xh, d_top, d_base, d_desc)
+    except PathOpsError:
+        return ballast(p, xh, d_top, d_base, d_desc)
+
+
 def flat_foot(q, cut):
     """Slice the round bottom off and stand the letter on the cut, so heavy bottoms read as
     weight resting on the line, not as round bulbs."""
@@ -620,6 +652,8 @@ def _design(g, ch, W, cues=True, k=1.0, even=False):
     lower, upper, digit = ch.islower(), ch.isupper(), unicodedata.category(ch) == "Nd"
     punct = ch if ch in BIG_PUNCT or ch in "\"'" else base_letter(ord(ch)) if base_letter(ord(ch)) in BIG_PUNCT else ""
     extra = W.heavy if upper or punct else 0.0
+    if unicodedata.category(ch) == "No":
+        k *= 0.5  # fractions, superiors: small figures with thin strokes. The full wedge made a blob of the 3 in ¾
     dt, db, dd = W.growth(g.origin, extra, k)
     xh, cap_k = W.heights(g.origin, dt - extra, extra if upper else 0.0)
     p = g.path
@@ -659,7 +693,7 @@ def _design(g, ch, W, cues=True, k=1.0, even=False):
         # letter whose wedge closes a pocket (Ĳ, ẞ, Ѭ) still gets the family's weight.
         q = body
     else:
-        q = keep(ballast(p, XH if lower else C.CAP * 0.8 * CAP_TALL, dt, db, dd), p)
+        q = keep(ballast_apart(p, XH if lower else C.CAP * 0.8 * CAP_TALL, dt, db, dd, MOAT * W.st), p)
         if ch.isalnum() and bounds(p)[1] > -60:
             q = flat_foot(q, W.flat)
         t = math.tan(math.radians(LEAN.get(cue, 0)))
@@ -720,6 +754,8 @@ def _sound(q, src, ch, strict=False):
         return a == (2, b[1])
     if ch == "0":
         return a == (b[0] + 1, b[1])
+    if a != b and len(ch) == 1 and (a == topology.reference().get(ord(ch)) or a in topology.also_ok().get(ord(ch), ())):
+        return True  # a shape an upstream master draws: Bold closes the bowl of @, the instanced weights sit between
     if not strict and a[1] == b[1] and a[0] == b[0] - 1 and set(unicodedata.normalize("NFD", ch)) & BELOW:
         return True  # a cedilla, ogonek, comma or iota below may join the foot it hangs from
     return a == b

@@ -31,7 +31,7 @@ from . import config as C
 from pathops import PathOpsError
 
 from .dynamics import components
-from .topology import of_path
+from .topology import REDRAWN, of_path
 from .geom import (Path, _stroked, bounds, clean, difference, embolden, intersect, is_empty, rect,
                    remap, scale, translate, union)
 
@@ -293,7 +293,10 @@ class _Fitter:
         return SPILL[0] <= x0 and x1 <= SPILL[1]
 
     def squeezed(self, g):
-        return any(unicodedata.category(chr(u)) == "No" or unicodedata.normalize("NFKD", chr(u)) != chr(u) for u in g.unicodes)
+        # also the two-letter Cyrillic glyphs (pipeline/rare.py): regaining stroke weight in half the
+        # room fills their counters; squeezed, their uprights thin as Fira's own drawing does
+        return any(unicodedata.category(chr(u)) == "No" or unicodedata.normalize("NFKD", chr(u)) != chr(u)
+                   or u in REDRAWN for u in g.unicodes)
 
     def kind(self, name, seen=()):
         """Slab form of a glyph: its own, or its base's through components."""
@@ -511,7 +514,7 @@ class _Fitter:
             r = g.with_(path=p, adv=ADV)
         elif is_empty(g.path):
             r = g.with_(adv=ADV)
-        elif g.origin == "fira" and g.adv == ADV and self.squeezed(g):
+        elif g.origin == "fira" and self.squeezed(g):
             # a Fira composite or fraction that left the cell: squeezed as a whole. The stroke
             # logic misreads marks as strokes (it made Greek capitals with breathings bold in Light)
             x0, _, x1, _ = self.ink(g.path)

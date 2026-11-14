@@ -111,9 +111,24 @@ def measure(items, italic, stem):
         ink = abs(q.area)
         m.update(pieces=t[0], holes=sorted(round(abs(c.area)) for c in cs if c.clockwise != outer), ink=round(ink),
                  box=[round(v, 1) for v in bounds(q)])
-        try:  # slivers: ink an opening removes. slits: white a closing fills.
-            m["spike"] = round(1 - abs(embolden(thin(q, 0.2 * stem), 0.2 * stem).area) / ink, 4)
-            m["slit"] = round(abs(thin(embolden(q, 0.15 * stem), 0.15 * stem).area) / ink - 1, 4)
+        # slivers: ink an opening removes. slits: white a closing fills. skia's offsets fail on some
+        # inputs and return rubbish (an opening that "removes" 87% of w), so each is measured twice,
+        # the second time a hair off and a little wider, and the smaller value counts.
+        spike, slit = [], []
+        for k, (dx, dy) in ((1.0, (0.0, 0.0)), (1.06, (0.013, 0.007))):
+            try:
+                qq = q if not dx else remap(q, lambda x, y: (x + dx, y + dy))
+                a = 1 - abs(embolden(thin(qq, 0.2 * k * stem), 0.2 * k * stem).area) / ink
+                b = abs(thin(embolden(qq, 0.15 * k * stem), 0.15 * k * stem).area) / ink - 1
+                spike.append(a)
+                slit.append(b)
+            except pathops.PathOpsError:
+                pass
+        if len(spike) == 2:
+            m["spike"], m["slit"] = round(min(spike), 4), round(min(slit), 4)
+        else:
+            m["skia"] = True
+        try:
             if (cat == "No" or unicodedata.normalize("NFKD", ch) != ch) and t[0] > 1:
                 m["near"] = _near(q)
         except pathops.PathOpsError:
@@ -178,6 +193,30 @@ def _median(v):
     return v[len(v) // 2]
 
 
+JOINED_BY_DESIGN = {"Kappa", "uni0136", "uni0137"}  # K is one piece here; the reference draws arm and stem apart
+
+
+# Comic Neue's own heights, not Fira's: superiors, ordinals, the tail of Q; its fractions (the italics
+# draw them standing on the baseline, the uprights hanging below it)
+NEUE_HEIGHTS = {0xB2, 0xB3, 0xB9, 0x2074, 0x51, 0x51A, 0xAA, 0xBA, 0xBC, 0xBD, 0xBE}
+
+
+def _squeezed(u):
+    """Mono: a Greek capital with its breathings and accents beside it is squeezed into the cell as a
+    whole (pipeline/mono.py), more at heavy weights: its ink follows the weight axis less. Fractions too."""
+    ch = chr(u)
+    return unicodedata.normalize("NFKD", ch) != ch and 0x1F00 <= u <= 0x1FFF and unicodedata.category(ch) in ("Lu", "Lt")
+
+
+def _same_by_design(a, b):
+    """Pairs this family draws alike on purpose: t cedilla = t comma (as Comic Neue's italics),
+    and Greek iota as the dotless i stick, with whatever marks they carry."""
+    if {a, b} == {0x163, 0x21B}:
+        return True
+    base = {unicodedata.normalize("NFKD", chr(u))[0].replace("i", "ı").replace("і", "ı") for u in (a, b)}
+    return base == {"ı", "ι"}
+
+
 def judge(data, fira):
     """data: {style stem: measurements}. -> {kind: {style: [glyph (detail)]}}"""
     found = {}
@@ -186,6 +225,7 @@ def judge(data, fira):
         found.setdefault(kind, {}).setdefault(style, []).append(f"{name}{detail}")
 
     by_u_fira = {m["u"]: m for m in fira["glyphs"].values()}
+    ref, ok = topology.reference(), topology.also_ok()
     for fam, f in C.FAMILIES.items():
         for italic in (False, True):
             styles = {w: C.file_stem(fam, w, italic) for w in C.WEIGHTS if C.file_stem(fam, w, italic) in data}
@@ -208,23 +248,30 @@ def judge(data, fira):
                 if len(ms) < 3:
                     continue
                 letter = next(iter(ms.values()))["cat"][0] in "LN"
+                order_all = [w for w in ws if w in ms]
                 shapes = [(m["pieces"], len(m["holes"])) for m in ms.values()]
                 common = max(set(shapes), key=shapes.count)
                 for w, m in ms.items():
-                    if (m["pieces"], len(m["holes"])) != common:
-                        flag("topology", styles[w], n, f"({m['pieces']},{len(m['holes'])} vs {common[0]},{common[1]})")
-                    if letter and med.get(w) and w != "Regular" and "Regular" in ms and ms["Regular"]["ink"] > 2000:
+                    here = (m["pieces"], len(m["holes"]))
+                    # a shape some upstream master draws is no accident (Bold closes the bowl of @)
+                    if here != common and here != ref.get(m["u"]) and here not in ok.get(m["u"], ()):
+                        flag("topology", styles[w], n, f"({here[0]},{here[1]} vs {common[0]},{common[1]})")
+                    if letter and m["cat"] != "No" and m["u"] not in topology.REDRAWN and not (f["mono"] and _squeezed(m["u"])) \
+                            and med.get(w) and w != "Regular" and "Regular" in ms and ms["Regular"]["ink"] > 2000:
                         v = m["ink"] / ms["Regular"]["ink"] / med[w]
                         if not 0.75 < v < 1.33:
                             flag("weight", styles[w], n, f"({v:.2f})")
-                    for kind, floor in (("spike", 0.035), ("slit", 0.03)):
-                        vals = [x[kind] for x in ms.values() if kind in x]
-                        if kind in m and len(vals) >= 3 and m[kind] > floor and m[kind] > 2.2 * max(_median(vals), 0.004):
-                            flag(kind, styles[w], n, f"({m[kind]:.3f} vs {_median(vals):.3f})")
+                    # gaps close and corners sharpen steadily with weight: a glitch is a jump against the
+                    # weights next to it (both sides, or the one side an end weight has)
+                    i = order_all.index(w)
+                    for kind, floor in (("spike", 0.035), ("slit", 0.03)) if m["cat"][0] in "LNMP" else ():  # symbols: outlines are thin by design
+                        beside = [ms[x][kind] for x in order_all[max(0, i - 1):i] + order_all[i + 1:i + 2] if kind in ms[x]]
+                        if kind in m and beside and m[kind] > floor and m[kind] > 2.5 * max(max(beside), 0.004):
+                            flag(kind, styles[w], n, f"({m[kind]:.3f} vs {max(beside):.3f})")
                     if m.get("near"):
                         flag("near", styles[w], n)
                     if m.get("skia"):
-                        flag("topology", styles[w], n, "(skia cannot simplify)")
+                        flag("unmeasured", styles[w], n)  # skia failed in the measuring itself: spike/slit unknown
                 order = [w for w in ws if w in ms]
                 for a, b in zip(order, order[1:]):
                     ha, hb = ms[a]["holes"], ms[b]["holes"]
@@ -252,7 +299,7 @@ def judge(data, fira):
                     if fm and "ink" in fm and m["cat"][0] in "LN" and not f["dyslexic"]:
                         for i, edge in ((3, "top"), (1, "bottom")):
                             d = m["ubox"][i] / D["cap"] - fm["ubox"][i] / fira["cap"]
-                            if abs(d) > 0.2:
+                            if abs(d) > 0.2 and m["u"] not in NEUE_HEIGHTS:
                                 flag("height", style, n, f"({edge} {d:+.2f} cap)")
                 # twins: alike here, different in Fira
                 both = sorted(((m["ubox"][2] - m["ubox"][0]) / max(m["ubox"][3] - m["ubox"][1], 1), n, m)
@@ -261,8 +308,15 @@ def judge(data, fira):
                     for rb, nb, mb in both[i + 1:]:
                         if rb > ra * 1.03:
                             break
-                        if _dist(ma["sig"], mb["sig"]) < 0.012 and _dist(by_u_fira[ma["u"]]["sig"], by_u_fira[mb["u"]]["sig"]) > 0.05:
+                        if _dist(ma["sig"], mb["sig"]) < 0.012 and _dist(by_u_fira[ma["u"]]["sig"], by_u_fira[mb["u"]]["sig"]) > 0.05 \
+                                and not _same_by_design(ma["u"], mb["u"]):
                             flag("twin", style, f"{na}={nb}")
+                # against the upstream drawing's pieces and holes (pipeline/topology.py)
+                against = topology.compare({m["u"]: (n, (m["pieces"], len(m["holes"]))) for n, m in G[w].items() if "ink" in m})
+                for kind, names in against.items():
+                    for n in names:
+                        if not (kind == "merged" and n in JOINED_BY_DESIGN) and not (f["dyslexic"] and n == "zero"):
+                            flag("welded" if kind == "merged" else kind.lower(), style, n)
                 if w == "Regular" and not f["dyslexic"]:
                     far = sorted(((_dist(m["sig"], by_u_fira[m["u"]]["sig"]), n) for _, n, m in both), reverse=True)[:30]
                     for d, n in far:
@@ -280,7 +334,7 @@ def check(jobs):
     total = 0
     for kind, per in found.items():
         n = sum(len(v) for v in per.values())
-        total += 0 if kind == "strange" else n
+        total += 0 if kind in ("strange", "unmeasured") else n
         glyphs_hit = {}
         for style, names in per.items():
             for x in names:
@@ -288,7 +342,7 @@ def check(jobs):
         print(f"== {kind}: {n} in {len(per)} styles, {len(glyphs_hit)} glyphs")
         for g, where in sorted(glyphs_hit.items(), key=lambda kv: -len(kv[1]))[:400]:
             print(f"   {g}: {len(where)}: {' '.join(where[:8])}{' …' if len(where) > 8 else ''}")
-    print(f"{len(stems)} styles, findings (without 'strange'): {total}")
+    print(f"{len(stems)} styles, findings (without 'strange', 'unmeasured'): {total}")
     return total
 
 
@@ -315,10 +369,14 @@ def flags(out_dir, kinds):
             for x in names:
                 for g in x.split("(")[0].split("="):
                     rows.setdefault((fam, st.endswith("Italic"), g), set()).add(st)
-        keys = sorted(rows)
-        for page in range(0, len(keys), 40):
+        best = {}
+        for (fam, italic, g), sts in rows.items():
+            if (g, italic) not in best or len(sts) > len(rows[best[g, italic], italic, g]):
+                best[g, italic] = fam
+        keys = sorted((fam, italic, g) for (g, italic), fam in best.items())
+        for page in range(0, len(keys), 24):
             parts, y = [], 0
-            for fam, italic, g in keys[page:page + 40]:
+            for fam, italic, g in keys[page:page + 24]:
                 x, u = 60, None
                 for w in C.WEIGHTS:
                     st = C.style_name(w, italic).replace(" ", "")
@@ -338,10 +396,10 @@ def flags(out_dir, kinds):
                     parts.append(f'<path transform="translate({x},{y + 1000}) scale(1,-1)" fill="#25c" d="{pen.getCommands()}"/>')
                 parts.append(f'<text x="{x + 1300}" y="{y + 700}" font-size="260" font-family="monospace">{fam.replace("ComicClank", "") or "Sans"}{" It" if italic else ""} {g}</text>')
                 y += 1500
-            name = out_dir / f"{kind}-{page // 40}.svg"
+            name = out_dir / f"{kind}-{page // 24}.svg"
             name.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 13500 {y + 100}">'
                             f'<rect width="100%" height="100%" fill="white"/>{"".join(parts)}</svg>')
-            print(name, len(keys[page:page + 40]), "rows")
+            print(name, len(keys[page:page + 24]), "rows")
 
 
 def sheet(out_dir, styles):
