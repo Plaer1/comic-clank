@@ -15,8 +15,8 @@ hook (bottom right). y None = the height the existing marks of that class use.
 """
 import math
 
-from . import config as C
-from .geom import Path, bounds, clean, embolden, intersect, is_empty, rect, remap, scale, stem_widths, translate, union
+from . import config as C, topology
+from .geom import Path, bounds, clean, embolden, intersect, is_empty, rect, remap, scale, stem_widths, thin, translate, union
 from .glyphs import G, GlyphSet
 
 BLOCK = range(0x300, 0x370)
@@ -57,16 +57,56 @@ def put(p, bottom=None, top=None, cy=None, dx=0):
     return translate(_centre(p), dx, dy)
 
 
+CLEAR = 16  # units of white two parts of one mark keep, whatever the weight
+
+
+def _touch(a, b, gap=CLEAR):
+    return not is_empty(intersect(embolden(a, gap / 2), embolden(b, gap / 2)))
+
+
+def _apart(a, b, dx, dy):
+    """b stepped on along (dx, dy) until CLEAR of a: the gaps are set in stroke widths, and a
+    nested or negative one (two waves, two breves) closes when the weight goes up."""
+    for _ in range(40):
+        if not _touch(a, b):
+            break
+        b = translate(b, dx, dy)
+    return b
+
+
 def beside(a, b, gap):
     """b right of a, vertical middles level, the pair centred."""
     (_, ay), (_, by) = _mid(a), _mid(b)
-    return _centre(union(a, translate(b, bounds(a)[2] + gap - bounds(b)[0], ay - by)))
+    return _centre(union(a, _apart(a, translate(b, bounds(a)[2] + gap - bounds(b)[0], ay - by), 5, 0)))
 
 
 def stack(a, b, gap):
     """b over a, both centred."""
     a, b = _centre(a), _centre(b)
-    return union(a, translate(b, 0, bounds(a)[3] + gap - bounds(b)[1]))
+    return union(a, _apart(a, translate(b, 0, bounds(a)[3] + gap - bounds(b)[1]), 0, 5))
+
+
+def nest(a, b):
+    """b (a dot) set in the hollow of a (a breve) as placed: drawn smaller until CLEAR of it."""
+    for _ in range(10):
+        if not _touch(a, b):
+            break
+        (cx, cy), (_, y0, _, _) = _mid(b), bounds(b)
+        b = scale(b, 0.92, 0.92, cx, y0 if bounds(a)[1] <= y0 + 1 else cy)
+    return union(a, b)
+
+
+def _open(p, d):
+    """p grown by up to d: less where the full growth would close a counter or pinch an opening
+    (a small m at Bold: three legs in one blob)."""
+    base = clean(p)
+    t0 = topology.of_path(base)
+    for k in (1.0, 0.7, 0.45, 0.25, 0.1):
+        q = clean(embolden(base, d * k)) if d * k > 0 else base
+        closed = clean(thin(embolden(q, 7), 7))                 # white under 14 units wide counts as closed
+        if topology.of_path(q) == t0 and abs(closed.area) < 1.03 * abs(q.area):
+            return q
+    return base
 
 
 def over(a, b):
@@ -116,11 +156,11 @@ def add_missing(gs, mono, italic):
     def small(p, k, stroke=None):
         """Scale by k, then grow the outline back to the accents' stroke."""
         (cx, cy), s = _mid(p), t if stroke is None else stroke
-        return embolden(scale(p, k, k, cx, cy), max(0, (min(s, t) - k * s) / 2))
+        return _open(scale(p, k, k, cx, cy), max(0, (min(s, t) - k * s) / 2))
 
     def letter(name, ky=1.0):
         p = scale(up(name), LETTER, LETTER * ky)
-        return embolden(p, max(0, (0.9 * t - LETTER * stem) / 2))
+        return _open(p, max(0, (0.9 * t - LETTER * stem) / 2))
 
     def half(p, right):
         (cx, _), (x0, y0, x1, y1) = _mid(p), bounds(p)
@@ -171,7 +211,7 @@ def add_missing(gs, mono, italic):
         0x309: lambda: top(hook()),
         0x30D: lambda: top(vbar(a)),
         0x30E: lambda: top(beside(vbar(a), vbar(a), 0.8 * t)),
-        0x310: lambda: top(union(BREVE, put(sdot, bottom=bounds(BREVE)[1] + 1.3 * t))),
+        0x310: lambda: top(nest(BREVE, _apart(BREVE, put(sdot, bottom=bounds(BREVE)[1] + 1.3 * t), 0, 5))),
         0x311: lambda: top(flipv(BREVE)),
         0x312: lambda: top(rot(COMMA, 180)),
         0x315: lambda: top(COMMA, ax=-right),
@@ -187,7 +227,7 @@ def add_missing(gs, mono, italic):
         0x34C: lambda: top(stack(stilde, stilde, -0.4 * t)),
         0x350: lambda: top(HEAD),
         0x351: lambda: top(half(RING, False)),
-        0x352: lambda: top(union(flipv(BREVE), put(sdot, bottom=bounds(BREVE)[1]))),
+        0x352: lambda: top(nest(flipv(BREVE), put(sdot, bottom=bounds(BREVE)[1]))),
         0x357: lambda: top(half(RING, True)),
         0x358: lambda: top(DOT, ax=-right),
         0x35B: lambda: top(letter("z", 0.6)),

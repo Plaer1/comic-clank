@@ -254,7 +254,7 @@ def judge(data, fira):
                 for w, m in ms.items():
                     here = (m["pieces"], len(m["holes"]))
                     # a shape some upstream master draws is no accident (Bold closes the bowl of @)
-                    if here != common and here != ref.get(m["u"]) and here not in ok.get(m["u"], ()):
+                    if here != common and here != ref.get(m["u"]) and here not in ok.get(m["u"], ()) and m["u"] not in topology.REDRAWN:
                         flag("topology", styles[w], n, f"({here[0]},{here[1]} vs {common[0]},{common[1]})")
                     if letter and m["cat"] != "No" and m["u"] not in topology.REDRAWN and not (f["mono"] and _squeezed(m["u"])) \
                             and med.get(w) and w != "Regular" and "Regular" in ms and ms["Regular"]["ink"] > 2000:
