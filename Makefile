@@ -1,4 +1,4 @@
-.PHONY: build ufo check proof clean
+.PHONY: build ufo check clean
 
 build:
 	uv run python scripts/build.py
@@ -8,9 +8,6 @@ ufo:
 
 check:
 	uv run pytest -q tests
-
-proof:
-	uv run python scripts/proof.py
 
 clean:
 	rm -rf build
