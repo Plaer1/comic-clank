@@ -21,9 +21,15 @@ Regular is the reference and keeps its own points wherever the other masters all
    the ink area matches the master's own, centred on the master's box. That is a fallback: the
    master's own drawing is replaced. It is listed in REPORT, never silent.
 
-REPORT (filled by compatible()): name -> {how: empty | same | aligned | fallback, dev: {master:
-units}, rebuilt: {master: share of the area-matching offset that was kept}, why: {master: reason},
-points: (Regular segments before, after)}.
+Before all that every outline gets what the compile does anyway (pipeline/dust.py): points rounded,
+zero-length segments and dust contours dropped. Afterwards a master may hold zero-length curves:
+where the others have a stretch and it has none (two knots on one grid point). They keep the
+structure equal. NOTHING AFTER THIS STAGE MAY DROP THEM from one master alone (DustFilter does).
+
+REPORT (filled by compatible()): name -> {how: empty | same | aligned | incompatible | fallback,
+dev: {master: units}, why: {master: reason}, rebuilt: {master: share of the area-matching offset
+kept}, points: (Regular segments before, after), collapsed: {master: zero-length curves}, dust: {master:
+dust contours dropped}}.
 
 Self-check on the built UFOs: `uv run python -m pipeline.compat [Family ...] [--italic] [--rebuild] [--sheet out.svg]`.
 """
@@ -191,6 +197,19 @@ class _C:
             return abs(_round(z) - z) + 0.02 * abs(x - t)
         return (min(cand, key=off), None)
 
+    def clear(self, k, ka, kb):
+        """Knot k, moved if it would round onto the grid point of knot ka or kb and there is room."""
+        ends = (self.kp(ka), self.kp(kb))
+        if self.kp(k) not in ends:
+            return k
+        if k[1] is None:
+            a, b = ka[0], kb[0]
+            n = max(2, min(400, int((b - a) * 4)))
+            for x in sorted((a + (b - a) * j / n for j in range(1, n)), key=lambda x: abs(x - k[0])):
+                if self.kp((x, None)) not in ends:
+                    return (x, None)
+        return k  # no room: the knot shares its neighbour's point (a zero-length curve in this master)
+
     def _way(self, knot, leaving):
         """(travel direction, is a corner, integer vector along the direction or None) at a knot."""
         a, i = knot
@@ -207,6 +226,8 @@ class _C:
         if not inner:  # inside one of the contour's own segments: that segment, or the exact part of it
             if ka[1] is not None and kb[1] is not None:
                 return self.segs[ka[1]]
+            if self.kp(ka) == self.kp(kb) and kb[0] - ka[0] < 3:
+                return (self.kp(ka),) * 4  # the stretch collapses to a point here
             i = self.param((ka[0] + kb[0]) / 2)[0]
             ta, tb = ((0.0 if k[1] is not None or self.param(k[0])[0] != i else self.param(k[0])[1]) for k in (ka, kb))
             return _part(self.segs[i], ta, tb or 1.0, self.kp(ka), self.kp(kb), self._way(ka, True)[2], self._way(kb, False)[2])
@@ -336,6 +357,8 @@ def _solve(cs, match, used, ka, kb, out, depth=0):
             lim = max(SNAP_MIN, (SNAP_REF if m == 0 else SNAP) * (b - a))
             hit = near if near and abs(near[0] - t) <= lim else c.free(t, a, b)
         kk.append(hit)
+    for w, c in enumerate(cs):  # a knot on the same grid point as its neighbour would leave a zero-length segment
+        kk[w] = c.clear(kk[w], ka[w], kb[w])
     _solve(cs, match, used, ka, kk, out, depth + 1)
     _solve(cs, match, used, kk, kb, out, depth + 1)
 
@@ -455,14 +478,34 @@ def _rebuild(ref, target, topo):
 
 # ---------- one glyph ----------
 
+def _tidy(cons):
+    """What the compile does to every outline anyway (pipeline/dust.py), done before aligning so it cannot
+    break the structure afterwards: points on the grid, segments that end where they start and never
+    leave dropped, dust contours dropped."""
+    out = []
+    for c in undusted(cons):
+        c = [tuple(_round(z) for z in s) for s in c]
+        c = [s for s in c if s[0] != s[-1] or any(abs((z - s[0]).real) > 3 or abs((z - s[0]).imag) > 3 for z in s)]
+        if c:
+            out.append(c)
+    return out
+
+
+def undusted(cons):
+    """Contours of segments without the dust ones. Deviation is measured against this."""
+    return [c for c in cons if abs(P._build([c]).area) >= topology.DUST]
+
+
 def compatible_paths(paths, rebuild=False):
     """{master: Path} -> ({master: Path}, report). Regular must be among the masters.
     A glyph with a master that cannot be aligned comes back untouched (how = incompatible), or with
     rebuild=True that master is redrawn from Regular (how = fallback)."""
     names = [REF] + [w for w in paths if w != REF]
     rep = {"how": "empty", "dev": {}, "rebuilt": {}, "why": {}, "points": (0, 0)}
-    # zero-length segments carry no shape and have no place along the outline: dropped
-    segs = {w: [[s for s in c if any(z != s[0] for z in s)] for c in P.segments(paths[w])] for w in names}
+    raw = {w: P.segments(paths[w]) for w in names}
+    segs = {w: _tidy(raw[w]) for w in names}
+    old = {w: P._build(undusted(raw[w])) for w in names}
+    rep["dust"] = {w: k for w in names for k in [len(raw[w]) - len(segs[w])] if k}
     if not any(segs.values()):
         return dict(paths), rep
     why, cons = rep["why"], {}
@@ -496,7 +539,7 @@ def compatible_paths(paths, rebuild=False):
                 del cons[w]
             continue
         new = {w: P._build(res[w]) for w in live}
-        dev = {w: (P.deviation(new[w], paths[w]) if res[w] != segs[w] else 0.0) for w in live}
+        dev = {w: (P.deviation(new[w], old[w]) if res[w] != raw[w] else 0.0) for w in live}
         bad = [w for w in live[1:] if dev[w] > MAX_DEV or topology.of_path(new[w]) != topo]
         if not bad and dev[REF] > MAX_DEV:
             bad = live[1:]
@@ -511,6 +554,7 @@ def compatible_paths(paths, rebuild=False):
             del cons[w]
         res = {REF: segs[REF]}
     rep["points"] = (sum(len(c) for c in segs[REF]), sum(len(c) for c in res[REF]))
+    rep["collapsed"] = {w: k for w in res for k in [sum(s[0] == s[-1] == s[1] for c in res[w] for s in c)] if k}
     if why and not rebuild:
         rep.update(how="incompatible", dev={}, points=rep["points"][:1] * 2)
         return dict(paths), rep
@@ -519,9 +563,9 @@ def compatible_paths(paths, rebuild=False):
             res[w], rep["rebuilt"][w] = _rebuild(res[REF], paths[w], topo)
     out = {w: P._build(res[w]) for w in names}
     for w in rep["rebuilt"]:
-        rep["dev"][w] = P.deviation(out[w], paths[w]) if res[w] and segs[w] else 99.0
+        rep["dev"][w] = P.deviation(out[w], old[w]) if res[w] and segs[w] else 99.0
     rep["dev"].setdefault(REF, 0.0)
-    rep["how"] = "fallback" if rep["rebuilt"] else "same" if all(res[w] == segs[w] for w in names) else "aligned"
+    rep["how"] = "fallback" if rep["rebuilt"] else "same" if all(res[w] == raw[w] for w in names) else "aligned"
     sig = signature(out[REF])
     assert all(signature(out[w]) == sig for w in names), "not compatible"
     return out, rep
@@ -588,6 +632,7 @@ def summary(report):
     return dict(glyphs=len(report), **{h: hows.count(h) for h in ("empty", "same", "aligned", "fallback", "incompatible")},
                 fallback_names={n: (r["rebuilt"], r["why"]) for n, r in sorted(report.items()) if r["how"] == "fallback"},
                 incompatible_names={n: r["why"] for n, r in sorted(report.items()) if r["how"] == "incompatible"},
+                collapsed=sum(bool(r.get("collapsed")) for r in ink if r["how"] != "incompatible"),
                 max_dev=devs[-1] if devs else 0.0, median_dev=devs[len(devs) // 2] if devs else 0.0,
                 p99_dev=devs[int(len(devs) * 0.99)] if devs else 0.0, worst=[(round(d, 2), n) for d, n in worst],
                 points=tuple(sum(r["points"][k] for r in ink) for k in (0, 1)))
@@ -648,7 +693,7 @@ def _main(argv):
         print(f"  untouched {s['same']}, aligned {s['aligned']}, incompatible {s['incompatible']}, rebuilt {s['fallback']} "
               f"({100 * odd / max(inked, 1):.2f}% of {inked} with ink), empty {s['empty']}")
         print(f"  deviation of aligned masters: max {s['max_dev']:.2f}, 99% {s['p99_dev']:.2f}, median {s['median_dev']:.2f}")
-        print(f"  Regular segments {s['points'][0]} -> {s['points'][1]}")
+        print(f"  Regular segments {s['points'][0]} -> {s['points'][1]}; glyphs with a zero-length curve in some master: {s['collapsed']}")
         print("  worst:", s["worst"])
         for n, why in s["incompatible_names"].items():
             print(f"  incompatible {n}: {why}")
