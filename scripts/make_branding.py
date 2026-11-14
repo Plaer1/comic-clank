@@ -99,6 +99,42 @@ def chips(items, x, y, size, fill, text_fill, gap=14, pad=18, fam="Mono", weight
     return out
 
 
+def eye2(cx, cy, size, frame, iris):
+    """The open eye in two tones: pyramid and lids in `frame`, the iris in `iris`."""
+    import pathops
+    from pipeline.geom import intersect, rect
+    f = face("Sans", "Bold")
+    name = f.tt.getBestCmap()[0xE100]
+    p = pathops.Path()
+    f.gs[name].draw(p.getPen(glyphSet=f.gs))
+    p.simplify(fix_winding=True)
+    white = sorted((c for c in p.contours), key=lambda c: -abs(c.area))[3]   # the white of the eye: the iris sits in it
+    x0, y0, x1, y1 = white.bounds
+    r = (y1 - y0) / 2
+    ball = intersect(p, rect((x0 + x1) / 2 - r, y0, (x0 + x1) / 2 + r, y1, r))
+    k, adv = size / f.upm, f.tt["hmtx"][name][0]
+    out = ""
+    for path, fill in ((p, frame), (ball, iris)):
+        pen = SVGPathPen(None)
+        path.draw(pen)
+        out += f'<path transform="translate({cx - adv * k / 2:.1f},{cy:.1f}) scale({k:.5f},{-k:.5f})" fill="{fill}" d="{pen.getCommands()}"/>'
+    return out
+
+
+def tags(items, x, y, size, fill, text_fill, shade, tilt=2.5, gap=26, pad=30, skew=16):
+    """Pills as comic caption tags: slanted ends, a block shadow, each tilted the other way."""
+    out = ""
+    for i, s in enumerate(items):
+        w = width("Sans", "Bold", s, size) + 2 * pad
+        h, top = size * 1.7, y - size * 1.16
+        box = f"{x + skew},{top} {x + w + skew},{top} {x + w},{top + h} {x},{top + h}"
+        a = tilt if i % 2 == 0 else -tilt
+        out += (f'<g transform="rotate({-a} {x + w / 2} {top + h / 2})"><polygon points="{box}" fill="{shade}" transform="translate({size * 0.16},{size * 0.16})"/>'
+                f'<polygon points="{box}" fill="{fill}"/>' + t("Sans", "Bold", s, size, x + pad + skew / 2, y + size * 0.06, text_fill) + '</g>')
+        x += w + skew + gap
+    return out
+
+
 def save(name, w, h, body, defs=""):
     OUT.mkdir(parents=True, exist_ok=True)
     svg = OUT / f"{name}.svg"
@@ -119,12 +155,12 @@ def paper(w, h, title, dark=False):
     bg, fg, disc = (NIGHT, CREAM, "#22212A") if dark else (PAPER, INK, PAPER)
     b = f'<rect width="{w}" height="{h}" fill="{bg}"/><rect x="{w * 0.56}" y="0" width="{w * 0.44}" height="{h}" fill="url(#d1)"/>'
     b += burst(cx, cy, 250 * s, 205 * s, 18, YELLOW, 0.1) + f'<circle cx="{cx}" cy="{cy}" r="{170 * s}" fill="{disc}"/>'
-    b += t("Sans", "Bold", EYE, 285 * s, cx, cy + 92 * s, YELLOW if dark else INK, "middle")
-    b += shadowed("Sans", "Bold", title, 150 * s, 70 * s, oy + 290 * s, fg, ORANGE, 7 * s)
-    b += t("Sans", "Medium", TAG, 34 * s, 74 * s, oy + 362 * s, fg)
-    # pills: the Sans in Bold, large, dark on a light fill (small Mono on a dark pill was unreadable)
-    b += chips(["8 families", "80 fonts"], 74 * s, oy + 468 * s, 34 * s, YELLOW, NIGHT, 16 * s, 24 * s, "Sans", "Bold")
-    b += chips(["code ligatures", "OFL 1.1"], 74 * s, oy + 548 * s, 34 * s, ORANGE, NIGHT, 16 * s, 24 * s, "Sans", "Bold")
+    b += eye2(cx, cy + 92 * s, 285 * s, "#FFFFFF" if dark else INK, YELLOW if dark else ORANGE)
+    b += shadowed("Sans", "Bold", title, 150 * s, 70 * s, oy + 232 * s, fg, ORANGE, 7 * s)
+    b += t("Sans", "Medium", TAG, 34 * s, 74 * s, oy + 304 * s, fg)
+    shade = "#000000" if dark else INK
+    b += tags(["8 families", "80 fonts"], 78 * s, oy + 430 * s, 46 * s, YELLOW, NIGHT, shade, 2.5, 26 * s, 30 * s, 16 * s)
+    b += tags(["code ligatures", "OFL 1.1"], 78 * s, oy + 546 * s, 46 * s, ORANGE, NIGHT, shade, -2.5, 26 * s, 30 * s, 16 * s)
     return b, dots("d1", ORANGE if not dark else YELLOW, 24 * s, 4.6 * s, 0.35 if not dark else 0.16)
 
 
