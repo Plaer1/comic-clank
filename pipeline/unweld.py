@@ -12,9 +12,9 @@ import math
 import unicodedata
 
 from . import topology
-from .geom import Path, bounds, clean, difference, embolden, intersect, is_empty, remap, thin, translate, union
+from .geom import Path, bounds, clean, copy, difference, embolden, intersect, is_empty, remap, thin, translate, union
 from .sans import components
-from pathops import PathOpsError
+from pathops import LineCap, LineJoin, PathOpsError
 
 GAP = 18                 # white left between two pieces that were welded
 NEAR = 7                 # pieces closer than 2 * NEAR count as welded (dieresis dots 10 apart read as a bar)
@@ -36,35 +36,95 @@ def _mid(p):
     return (x0 + x1) / 2, (y0 + y1) / 2
 
 
-def _step(parts, welds, gap):
+def _clear(parts, move, k, t, others, r):
+    """Is piece k, moved by t, at least 2 r away from the placed pieces `others`?"""
+    try:
+        pk = embolden(translate(parts[k], *t), r)
+        x0, y0, x1, y1 = bounds(pk)
+        for o in others:
+            po = translate(parts[o], *move[o])
+            a = bounds(po)
+            if a[0] - x1 > r or x0 - a[2] > r or a[1] - y1 > r or y0 - a[3] > r:
+                continue
+            if not is_empty(intersect(pk, embolden(po, r))):
+                return False
+    except PathOpsError:
+        return False
+    return True
+
+
+def _step(parts, welds, gap, near=NEAR):
     """parts joined again, each stepped `gap` away from the weld it shares with a placed piece.
-    The largest piece stays put. welds: (i, j) -> (x, y) where parts i and j meet."""
+    The largest piece stays put. welds: (i, j) -> (x, y) where parts i and j meet.
+    The step goes straight away from the weld; where that does not clear the placed pieces (an
+    accent beside the slanted leg of A slid down along it; a breathing between its letter and a
+    circumflex bounced between the two), it goes sideways or up/down instead, or the other piece
+    of the pair steps away."""
     move = {max(range(len(parts)), key=lambda k: abs(parts[k].area)): (0.0, 0.0)}
+    free = set()  # placed without an anchor, and nothing placed from them yet
     while len(move) < len(parts):
         step = None
         for (i, j), (zx, zy) in welds.items():
             for a, b in ((i, j), (j, i)):
                 if a in move and b not in move:
-                    mx, my = _mid(parts[b])
-                    n = math.hypot(mx - zx, my - zy) or 1.0
-                    step = (b, (move[a][0] + gap * (mx - zx) / n, move[a][1] + gap * (my - zy) / n))
+                    step = (a, b, zx, zy)
         if step is None:
             # a group of small pieces welded only to each other (the two strokes of a double
             # acute): its largest piece stays put too
             rest = [k for pair in welds for k in pair if k not in move]
             if not rest:
                 break
-            step = (max(rest, key=lambda k: abs(parts[k].area)), (0.0, 0.0))
-        move[step[0]] = step[1]
+            k = max(rest, key=lambda k: abs(parts[k].area))
+            move[k] = (0.0, 0.0)
+            free.add(k)
+            continue
+        a, b, zx, zy = step
+        mx, my = _mid(parts[b])
+        n = math.hypot(mx - zx, my - zy) or 1.0
+        ux, uy = (mx - zx) / n, (my - zy) / n
+        ways = [(ux, uy)] + [w for w in ((math.copysign(1.0, ux), 0.0), (0.0, math.copysign(1.0, uy))) if w != (ux, uy)]
+        placed, got = list(move), None
+        for r in (near, near - 1.5):
+            for wx, wy in ways:
+                t = (move[a][0] + gap * wx, move[a][1] + gap * wy)
+                if got is None and _clear(parts, move, b, t, placed, r):
+                    got = t
+        if got is None and a in free:
+            for wx, wy in ways:
+                t = (-gap * wx, -gap * wy)
+                if _clear(parts, {**move, b: (0.0, 0.0)}, a, t, [k for k in placed if k != a] + [b], near - 1.5):
+                    move[a], got = t, (0.0, 0.0)
+                    break
+        free.discard(a)
+        move[b] = got or (move[a][0] + gap * ux, move[a][1] + gap * uy)
     out = Path()
     for k, c in enumerate(parts):
         out.addPath(translate(c, *move.get(k, (0.0, 0.0))))
     return clean(out)
 
 
-def nudge(p, near=NEAR, gap=GAP):
+def _welds(parts, box, near):
+    """(i, j) -> where pieces i and j are closer than 2 * near."""
+    welds = {}
+    for i in range(len(parts)):
+        for j in range(i + 1, len(parts)):
+            a, b = box[i], box[j]
+            if a[0] - b[2] > 2 * near or b[0] - a[2] > 2 * near or a[1] - b[3] > 2 * near or b[1] - a[3] > 2 * near:
+                continue
+            try:
+                z = intersect(embolden(parts[i], near), embolden(parts[j], near))
+            except PathOpsError:
+                continue  # skia cannot say: leave this pair as it is
+            if not is_empty(z):
+                welds[i, j] = _mid(z)
+    return welds
+
+
+def nudge(p, near=NEAR, gap=GAP, dots=True):
     """Pieces closer than 2 * near weld in the curve refit or at small sizes (Bold l and its
-    middle dot): step them apart. None when nothing is that close."""
+    middle dot): step them apart. None when nothing is that close.
+    dots=False: without the dot spacing. Spacing a breathing and its accent can push one into the
+    capital beside it (Mono Ἲ: the pass then gave up and left them 4 units apart)."""
     every = components(p)
     parts = [c for c in every if abs(c.area) >= topology.DUST]  # specks are no pieces: they go
     if len(parts) < 2:
@@ -73,13 +133,13 @@ def nudge(p, near=NEAR, gap=GAP):
     # two dots side by side (dieresis, the three of an ellipsis): the weight stages grow the dots
     # and eat the white between them, and under a third of a dot it reads as a bar (ü as ū) at
     # text sizes. Each such pair is moved apart, half the missing white to either side.
-    moved = False
+    moved, first = False, list(parts)
 
     def dot(i):  # a round blob: about as wide as tall, and filling its box like a disc does
         x0, y0, x1, y1 = box[i]
         w, h = x1 - x0, y1 - y0
         return 0.3 < w / max(h, 1) < 1.45 and abs(parts[i].area) > (0.68 if w > 0.7 * h else 0.55) * w * h  # or a quote stroke
-    order = sorted((i for i in range(len(parts)) if dot(i)), key=lambda i: box[i][0])
+    order = sorted((i for i in range(len(parts)) if dot(i)), key=lambda i: box[i][0]) if dots else []
     for a, b in zip(order, order[1:]):
         (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) = box[a], box[b]
         wa, ha, wb, hb = ax1 - ax0, ay1 - ay0, bx1 - bx0, by1 - by0
@@ -106,18 +166,9 @@ def nudge(p, near=NEAR, gap=GAP):
                     parts[i] = translate(parts[i], need / 2)
             box = [bounds(c) for c in parts]
             moved = True
-    welds = {}
-    for i in range(len(parts)):
-        for j in range(i + 1, len(parts)):
-            a, b = box[i], box[j]
-            if a[0] - b[2] > 2 * near or b[0] - a[2] > 2 * near or a[1] - b[3] > 2 * near or b[1] - a[3] > 2 * near:
-                continue
-            try:
-                z = intersect(embolden(parts[i], near), embolden(parts[j], near))
-            except PathOpsError:
-                continue  # skia cannot say: leave this pair as it is
-            if not is_empty(z):
-                welds[i, j] = _mid(z)
+    welds = _welds(parts, box, near)
+    if moved and set(welds) - set(_welds(first, [bounds(c) for c in first], near)):
+        return nudge(p, near, gap, False)  # the spacing pushed a dot against another piece: without it
     if not welds:
         if not moved and len(parts) == len(every):
             return None
@@ -144,8 +195,10 @@ def nudge(p, near=NEAR, gap=GAP):
     try:
         out = _step(parts, welds, gap - near)
     except PathOpsError:
-        return None
-    return out if topology.of_path(out) == topology.of_path(p) else None
+        out = None
+    if out is not None and topology.of_path(out) == topology.of_path(p):
+        return out
+    return nudge(p, near, gap, False) if moved else None
 
 
 def spread(parts, s):
@@ -315,6 +368,135 @@ def unbubble(gs, most=6000.0):
     return gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g)
 
 
+TIGHT = 4.0              # white narrower than 2 * TIGHT inside one piece is a closed gap: it fills at text sizes
+TIGHT_FLOOR = 150.0      # units^2 of such white a piece may keep: the tip of every acute join has some (Regular M: 110)
+LIGHTER = (2, 4, 6)      # stroke weight a clogged piece may give up per side, at most 0.11 of the stem
+OPENED = {}              # glyph name -> units thinned per side (last run)
+_FINE = set()            # fingerprints of pieces already measured and left alone
+
+
+def tight(p, r=TIGHT, floor=TIGHT_FLOOR):
+    """Area of the white in p narrower than 2 r (what a closing by r fills), or None. skia's offsets
+    return rubbish on some inputs: measured twice, the second time a hair off, the smaller counts."""
+    best = None
+    for k, (dx, dy) in ((1.0, (0.0, 0.0)), (1.05, (0.013, 0.007))):
+        try:
+            q = translate(p, dx, dy) if dx else p
+            c = thin(embolden(q, r * k), r * k)
+            # both ways: the difference came back as a 24,000 unit blot on Mono Bold C, whose
+            # closing has the area of C itself
+            a = min(abs(difference(c, embolden(q, 0.3)).area), max(0.0, abs(c.area) - abs(clean(q).area)))
+        except PathOpsError:
+            continue
+        if a < floor:
+            return a
+        best = a if best is None else min(best, a)
+    return best
+
+
+def lighter(c, d, sharp=False):
+    """c with every stroke d thinner per side, drawn to the same box: its gaps open by about 2 d.
+    sharp: with mitred corners, for measuring only. The round thinning also rounds the tip of an
+    acute join (the vertex of M) by d, which reads as a closed gap that opened; mitred, the tip
+    stays as sharp as it was."""
+    x0, y0, x1, y1 = bounds(c)
+    if sharp:
+        band = copy(c)
+        band.stroke(2 * d, LineCap.BUTT_CAP, LineJoin.MITER_JOIN, 12)
+        t = clean(difference(clean(c), band))
+    else:
+        t = clean(thin(c, d))
+    a0, b0, a1, b1 = bounds(t)
+    kx, ky = (x1 - x0) / max(a1 - a0, 1.0), (y1 - y0) / max(b1 - b0, 1.0)
+    return remap(t, lambda x, y: (x0 + (x - a0) * kx, y0 + (y - b0) * ky))
+
+
+def _open_piece(c, stem, floor=TIGHT_FLOOR):
+    """(piece, units thinned). A piece whose closed gaps open when its strokes get lighter is drawn
+    that much lighter, by the least that opens them (Dyslexic Mono Bold Ж: the arms closed on the
+    stem). White that stays whatever the weight is the tip of a join, not a closed gap: such a
+    piece is left alone, and so is every piece without closed gaps."""
+    s0 = tight(c, floor=floor)
+    if s0 is None or s0 < floor:
+        return c, 0
+    t0, got = topology.of_path(c), []
+    for d in LIGHTER:
+        if d > 0.11 * stem:
+            break
+        try:
+            q, probe = lighter(c, d), lighter(c, d, True)
+        except PathOpsError:
+            continue
+        a = abs(q.area) / abs(c.area)
+        if topology.of_path(q) != t0 or not 0.6 < a < 1.0:  # (skia: a thinning never adds ink or takes most of it)
+            continue
+        s, sq = tight(probe, floor=floor), tight(q, floor=floor)
+        if s is not None and sq is not None:
+            got.append((sq, d, q, s))
+    if min((g[3] for g in got), default=s0) > 0.6 * s0:  # (mitred: what stays is the tips of joins)
+        return c, 0
+    low = min(g[0] for g in got)
+    s, d, q, _ = next(g for g in got if g[0] <= max(floor / 2, 1.25 * low))
+    return q, d
+
+
+def settle(p, stem, floor=TIGHT_FLOOR):
+    """One outline drawn outside the stages (pipeline/marks.py builds marks from scaled-down
+    letters: the dot of a small i sits 3 units over its stem, the feet of a small slabbed m 2 units
+    apart, and the curve refit welds both): near pieces stepped apart, closed gaps opened."""
+    for _ in range(6):
+        try:
+            r = nudge(p)
+        except PathOpsError:
+            r = None
+        if r is None:
+            break
+        p = r
+    try:
+        out, t = Path(), topology.of_path(p)
+        for c in components(p):
+            out.addPath(_open_piece(c, stem, floor)[0] if abs(c.area) >= topology.DUST else c)
+        return out if topology.of_path(out) == t else p
+    except PathOpsError:
+        return p
+
+
+def open_up(gs):
+    """Defects only: weight in little room closes white to a hairline (under 2 * TIGHT units), which
+    fills in print and at text sizes. A piece of a letter, figure, mark or punctuation sign with such
+    closed gaps gets lighter strokes until they are open. Nothing else is touched."""
+    stem_run = None
+    if "l" in gs and not is_empty(gs["l"].path):
+        from .proportional import runs
+        r = runs(gs["l"].path, [300])[0]
+        stem_run = r[0][1] - r[0][0] if r else None
+    stem = min(max(stem_run or 77.0, 40.0), 200.0)
+    OPENED.clear()
+    new = {}
+    for name, g in gs.items():
+        if not g.unicodes or is_empty(g.path) or any(a <= g.unicodes[0] <= b for a, b in topology.EXEMPT) \
+                or unicodedata.category(chr(g.unicodes[0]))[0] not in "LNMP":
+            continue
+        try:
+            p = clean(g.path)
+            key = (round(p.area, 2), tuple(round(v, 2) for v in bounds(p)), sum(len(c.points) for c in p.contours))
+            if key in _FINE:
+                continue
+            out, most = Path(), 0
+            for c in components(p):
+                q, d = _open_piece(c, stem) if abs(c.area) >= topology.DUST else (c, 0)
+                out.addPath(q)
+                most = max(most, d)
+        except PathOpsError:
+            continue
+        if most and topology.of_path(out) == topology.of_path(p):
+            new[name] = out
+            OPENED[name] = most
+        else:
+            _FINE.add(key)
+    return gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g)
+
+
 def wanted(gs, by, u, pieces):
     """Pieces character u should have here, or None when the upstream drawing can't say."""
     ref = topology.reference()
@@ -351,7 +533,7 @@ def unweld(gs):
                 continue
             if have >= want:
                 q, path = None, g.path
-                for _ in range(3):  # stepping away from one neighbour can near the next (a fraction bar)
+                for _ in range(6):  # stepping away from one neighbour can near the next (a fraction bar)
                     try:
                         r = nudge(path)
                     except PathOpsError:
@@ -370,7 +552,7 @@ def unweld(gs):
             else:
                 new[name] = q
             break
-    return gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g)
+    return open_up(gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g))
 
 
 if __name__ == "__main__":  # self-check: two blocks joined by a neck come apart, a hole survives

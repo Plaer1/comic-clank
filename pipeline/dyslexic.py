@@ -190,6 +190,15 @@ def _holes(p):
     return sum(abs(c.area) for c in cs if c.clockwise != out)
 
 
+PINHOLE = 400.0  # units^2: a counter under this that was three times as large in the flat glyph has filled
+
+
+def _hole_areas(p):
+    cs = [c for c in clean(p).contours if abs(c.area) >= DUST]
+    out = max(cs, key=lambda c: abs(c.area)).clockwise if cs else None
+    return sorted(abs(c.area) for c in cs if c.clockwise != out)
+
+
 def flare(q, W):
     """dynamics.top_flare, guarded: skia now and then fills a counter in the union (Regular g).
     A sideways flare never takes a fifth of the counters; retry on shifted bands, else no flare."""
@@ -750,6 +759,8 @@ def _sound(q, src, ch, strict=False):
     a, b = topology.of_path(q), topology.of_path(src)
     if a is None or b is None:
         return a == b
+    if a[1] == b[1] and any(x < PINHOLE and x < 0.3 * y for x, y in zip(_hole_areas(q), _hole_areas(src))):
+        return False  # a counter grown shut to a pinhole (SemiBold: the 4 of ¼ ¾ kept 216 units^2 of 1700)
     if ch in "!?" or base_letter(ord(ch)) in ("!", "?"):
         return a == (2, b[1])
     if ch == "0":

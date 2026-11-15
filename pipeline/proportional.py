@@ -798,8 +798,8 @@ def clearance_kerning(gs, below=KERN_BELOW, clear=KERN_CLEAR):
     rule's business). Not lowercase + capital, and not before a Greek capital with a breathing
     or tonos at its left (word-initial forms). The right letter's edge is taken over +-1
     scanline, so an arm just above a tip counts too.
-    Sides are the existing kern groups where a glyph is in one (its Latin twins then follow);
-    other glyphs share a new group per base letter (г ѓ, у's accented forms) and per equal edge
+    Sides are the existing kern groups where a glyph is in one, written as glyph pairs when the
+    group also holds Latin letters (Latin + Latin keeps Comic Neue's values); other glyphs share a new group per base letter (г ѓ, у's accented forms) and per equal edge
     in the zone (г ӷ)."""
     stem = max(b - a for a, b in runs(gs["l"].path, [0.65 * C.XH])[0])
     xh, cap = gs["x"].bounds[3], gs["H"].bounds[3]
@@ -842,6 +842,8 @@ def clearance_kerning(gs, below=KERN_BELOW, clear=KERN_CLEAR):
         for e in store.values():  # per zone: (profile, its minimum)
             e[1] = [(e[1][z], min(e[1][z])) for z in zones]
     kv, out = kern(gs), {}
+    script = {n for e in list(left.values()) + list(right.values()) for n in e[2]}
+    shared = {k for k, ms in gs.groups.items() if set(ms) - script}  # groups with members this rule must not touch
     for lk, (ls, lp, ln, llow) in left.items():
         for rk, (rs, rp, rn, rlow) in right.items():
             if not ls & rs or (llow and not rlow):
@@ -852,7 +854,11 @@ def clearance_kerning(gs, below=KERN_BELOW, clear=KERN_CLEAR):
                 continue
             gap = min(a + b for a, b in zip(lp[z][0], rp[z][0])) + k0
             if gap < below * stem:
-                out[(lk, rk)] = math.ceil(k0 + clear * stem - gap)
+                # a side that is a Latin kern group (Т sits in T's, У in Y's) is written out as its
+                # Cyrillic / Greek members: a pair on the group itself re-kerned Latin too (Bold ET +55, YY +77)
+                for a in (ln if lk in shared else [lk]):
+                    for b in (rn if rk in shared else [rk]):
+                        out[(a, b)] = math.ceil(k0 + clear * stem - gap)
     used = {k for pair in out for k in pair}
     return out, {k: v for k, v in groups.items() if k in used}
 

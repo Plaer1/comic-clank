@@ -32,6 +32,7 @@ from pathops import PathOpsError
 
 from .dynamics import components
 from .topology import REDRAWN, of_path
+from .unweld import TIGHT_FLOOR, tight
 from .geom import (Path, _stroked, bounds, clean, difference, embolden, intersect, is_empty, rect,
                    remap, scale, thin, translate, union)
 
@@ -47,6 +48,7 @@ OUTER_DROP = (0.0, 0.12)  # most weight an outer stroke may lose: upright stem, 
 FOOT_GAP = 0.2    # feet of neighbouring strokes stay this x the stem apart
 BLEND = 0.4       # easing band of an outer-stroke stretch, x the stroke width
 STRETCH = 8.0     # vertical stretch for the horizontal-only embolden
+BAR_FOLLOW = 0.8  # clogged squeezed glyphs: share of the weight the uprights lost that the bars give up too
 FAR = 5000
 SPILL = (-20, ADV + 20)
 ITALIC_MID = 300  # italic ink is judged deslanted about this height
@@ -91,6 +93,25 @@ def hbolden(p, d):
         except PathOpsError:
             continue
     return p  # shortcut: this glyph keeps lighter stems after condensing; redraw it if it shows
+
+
+def vthin(p, d):
+    """Shrink horizontal edges inward by d per side (bars get 2 d lighter); uprights lose only
+    ~d/STRETCH. Drawn to the same height. p itself when skia fails or pieces or holes change."""
+    if d < 1.5 or is_empty(p):
+        return p
+    _, y0, _, y1 = bounds(p)
+    for st in (STRETCH, STRETCH * 0.97, STRETCH * 1.03):
+        try:
+            q = clean(scale(thin(clean(scale(p, st, 1)), d), 1 / st, 1))
+        except PathOpsError:
+            continue
+        _, b0, _, b1 = bounds(q)
+        if of_path(q) != of_path(p) or b1 - b0 < 0.5 * (y1 - y0) or not 0.4 < abs(q.area) / abs(clean(p).area) < 1:
+            continue
+        ky = (y1 - y0) / (b1 - b0)
+        return remap(q, lambda x, y: (x, y0 + (y - b0) * ky))
+    return p
 
 
 def widen(u, side):
@@ -521,6 +542,11 @@ class _Fitter:
             u = _shear(g.path, -self.tan)
             k = min(1.0, (ADV - MARGIN) / (x1 - x0))
             u = remap(u, lambda x, y: (x * k, y))
+            # the squeeze thins the uprights to k of their weight and leaves the bars as they were. Where
+            # that clogs the glyph (Bold Ѭ ԫ: counters closed to hairlines, a blot), the bars are thinned
+            # towards the uprights' new weight, as Fira draws these. Glyphs that stay open are not touched.
+            if k < 0.9 and (tight(u) or 0) >= TIGHT_FLOOR:
+                u = vthin(u, (1 - k) * self.stem * BAR_FOLLOW / 2)
             # squeezed hard at a heavy weight, the letter's counter closes (Dyslexic Mono Ἇ: a solid
             # wedge). The squeezed outline is thinned until its counters are back at 0.6 of their
             # squeezed size, as long as pieces and holes stay as they are.

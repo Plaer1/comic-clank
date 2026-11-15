@@ -261,7 +261,9 @@ def test_arm_diagonal_kerning(it):
     old, members = P.kern(pre), {**pre.groups, **new_groups}
     for (l, r), v in added.items():                          # never tightens
         assert v > old(*(members[k][0] if k.startswith("@") else k for k in (l, r))), (l, r)
-    assert 20 < len(added) < 400, len(added)
+    for k in {k for pair in added for k in pair}:            # Latin + Latin keeps Comic Neue's kerning (Bold ET, YY moved)
+        assert all(P._script(gs[m]) for m in (members[k] if k.startswith("@") else [k])), k
+    assert len(added) > 20, len(added)
     assert not P.clearance_kerning(gs)[0]                    # nothing left below the clearance
 
 

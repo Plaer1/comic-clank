@@ -15,7 +15,7 @@ hook (bottom right). y None = the height the existing marks of that class use.
 """
 import math
 
-from . import config as C, topology
+from . import config as C, topology, unweld
 from .geom import Path, bounds, clean, embolden, intersect, is_empty, rect, remap, scale, stem_widths, thin, translate, union
 from .glyphs import G, GlyphSet
 
@@ -86,14 +86,16 @@ def stack(a, b, gap):
     return union(a, _apart(a, translate(b, 0, bounds(a)[3] + gap - bounds(b)[1]), 0, 5))
 
 
-def nest(a, b):
-    """b (a dot) set in the hollow of a (a breve) as placed: drawn smaller until CLEAR of it."""
+def nest(a, b, away=None):
+    """b (a dot) set in the hollow of a (a breve) as placed: drawn smaller until CLEAR of it.
+    away: (dx, dy) it then steps along if it still touches (the Slab breve at Bold has no
+    hollow left for a dot: the fermata was one blob)."""
     for _ in range(10):
         if not _touch(a, b):
             break
         (cx, cy), (_, y0, _, _) = _mid(b), bounds(b)
         b = scale(b, 0.92, 0.92, cx, y0 if bounds(a)[1] <= y0 + 1 else cy)
-    return union(a, b)
+    return union(a, _apart(a, b, *away) if away else b)
 
 
 def _open(p, d):
@@ -227,7 +229,7 @@ def add_missing(gs, mono, italic):
         0x34C: lambda: top(stack(stilde, stilde, -0.4 * t)),
         0x350: lambda: top(HEAD),
         0x351: lambda: top(half(RING, False)),
-        0x352: lambda: top(nest(flipv(BREVE), put(sdot, bottom=bounds(BREVE)[1]))),
+        0x352: lambda: top(nest(flipv(BREVE), put(sdot, bottom=bounds(BREVE)[1]), (0, -5))),
         0x357: lambda: top(half(RING, True)),
         0x358: lambda: top(DOT, ax=-right),
         0x35B: lambda: top(letter("z", 0.6)),
@@ -295,6 +297,8 @@ def add_missing(gs, mono, italic):
         else:
             p, cls, ax, ay = recipes[u]()
             assert not is_empty(p), name
+            if 0x363 <= u <= 0x36F:
+                p = unweld.settle(p, stem, 20.0)  # same box: the anchor stays right
             out[name] = G(name, clean(remap(p, lambda x, y: (x + y * tan, y))), 0, [u], "mark", True)
             info[name] = (cls, ax, ay)
         out.order.append(name)

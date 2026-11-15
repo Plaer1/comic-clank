@@ -1,0 +1,63 @@
+"""unweld: near pieces step apart without hitting a third, closed gaps open, acute joins stay. Synthetic shapes: fast."""
+import sys
+from pathlib import Path as _P
+
+sys.path.insert(0, str(_P(__file__).resolve().parent.parent))
+from pipeline import topology, unweld  # noqa: E402
+from pipeline.geom import Path, bounds, difference, rect, union  # noqa: E402
+from pipeline.sans import components  # noqa: E402
+
+
+def _all(*ps):
+    out = Path()
+    for p in ps:
+        out.addPath(p)
+    return out
+
+
+def _gaps_ok(p, least=2 * unweld.NEAR - 3):
+    parts = components(p)
+    return not unweld._welds(parts, [bounds(c) for c in parts], least / 2)
+
+
+def test_two_pieces_step_apart():
+    p = _all(rect(0, 0, 300, 500), rect(100, 504, 200, 600))  # 4 units over the letter
+    q = unweld.nudge(p)
+    assert q is not None and topology.of_path(q) == (2, 0) and _gaps_ok(q)
+    assert unweld.nudge(q) is None  # settled: a second pass moves nothing
+
+
+def test_piece_between_two_others_does_not_bounce():
+    """Slab Bold Italic ἧ: the breathing sat 6 units under the circumflex and bounced between it and the letter."""
+    letter, mid, top = rect(0, 0, 400, 500), rect(150, 520, 250, 700), rect(50, 706, 350, 800)
+    p = _all(letter, mid, top)
+    for _ in range(6):
+        r = unweld.nudge(p)
+        if r is None:
+            break
+        p = r
+    assert r is None and topology.of_path(p) == (3, 0) and _gaps_ok(p)
+    assert bounds(components(p)[-1])[0] == 0 and bounds(p)[1] == 0  # the letter did not move
+
+
+def test_mark_beside_a_stem_steps_sideways_not_down():
+    """Mono Ἲ: the accent slid down along the leg of A, 50 units in six passes."""
+    letter, mark = rect(200, 0, 500, 700), rect(120, 500, 196, 690)
+    q = unweld.nudge(_all(letter, mark))
+    m = min(components(q), key=lambda c: abs(c.area))
+    assert bounds(m)[1] > 480 and bounds(m)[2] <= 200 - 2 * unweld.NEAR + 3
+
+
+def test_closed_slot_opens_and_acute_join_stays():
+    slot = union(union(rect(0, 0, 100, 500), rect(103, 0, 200, 500)), rect(0, 400, 200, 500))  # legs 3 units apart
+    q, d = unweld._open_piece(slot, 100)
+    assert d and unweld.tight(q) < unweld.TIGHT_FLOOR / 2 and topology.of_path(q) == (1, 0)
+    assert [round(v) for v in bounds(q)] == [0, 0, 200, 500]
+    wedge = Path()
+    pen = wedge.getPen()
+    for i, pt in enumerate([(0, 0), (400, 0), (400, 600), (300, 600), (200, 30), (100, 600), (0, 600)]):  # a V notch of 20 degrees
+        (pen.lineTo if i else pen.moveTo)(pt)
+    pen.closePath()
+    assert unweld._open_piece(wedge, 100)[1] == 0
+    plain = difference(rect(0, 0, 300, 300), rect(100, 100, 200, 200))
+    assert unweld._open_piece(plain, 100)[1] == 0

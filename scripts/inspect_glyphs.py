@@ -3,6 +3,14 @@
   uv run python scripts/inspect_glyphs.py check [-j N]            # every glyph of every style; writes build/audit/findings.json
   uv run python scripts/inspect_glyphs.py flags OUT_DIR [KIND...]  # sheets of the flagged glyphs: all weights + Fira's drawing
   uv run python scripts/inspect_glyphs.py sheet OUT_DIR STYLE...   # fixed contact sheet of one style
+  uv run python scripts/inspect_glyphs.py pairs [-j N]            # smallest ink gap of every shaped pair; report only
+
+pairs: every pair of letters, figures and common punctuation of one script (Latin, Greek, Cyrillic;
+figures and punctuation go with all three) is shaped with HarfBuzz (the UFO's GSUB), the UFO's
+kerning is added, and each glyph's ink edge is read in rows 4 units apart: the smallest distance
+between the left glyph's right edge and the right glyph's left edge on one row is the pair's gap.
+Counted per family: pairs that touch or overlap (gap <= 0) and pairs under 6 units, worst 20 named.
+Nothing is changed. Findings in build/audit/pairs.json.
 
 What check looks for, and the bug each kind was added for:
   One style gone wrong: a glyph is compared with itself in the other weights of its family and slant.
@@ -10,7 +18,10 @@ What check looks for, and the bug each kind was added for:
     starved   a counter under 0.55 of the same counter one weight heavier (Dyslexic Regular g: bowl filled)
     weight    ink that does not follow the weight axis like the family (light leftovers in Dyslexic Bold)
     spike     far more thin slivers than in the other weights (the wedge on Light Ѭ)
-    slit      far more hairline white than in the other weights (bite marks, pinched joins)
+    slit      white under 8 units wide: a gap that is effectively closed (slots shut by weight, bite
+              marks, pinched joins), far more than in the other weights. units^2, pipeline.unweld.tight
+    crowded   white under 0.3 stem, far more than in the other weights: a list to look at, not a verdict
+              (at Bold that is white under 30 to 55 units; tight heavy forms are the owner's design)
   Wrong in every style: a glyph is compared with Fira Code's drawing of the same character.
     twin      two characters drawn alike that Fira draws differently (italic ¾ = ¼, ţ = Ţ)
     height    a letter or figure in another height class than Fira's (ţ drawn as a capital)
@@ -20,6 +31,9 @@ What check looks for, and the bug each kind was added for:
     near      pieces of a composite or fraction closer than 8 units (they weld at small sizes)
     spill     mono: letter ink outside the cell; proportional: marks of a capital far left of its cell
     width     mono: an advance that is not 600 (0 for marks)
+    offgrid   a point that is not on the integer grid (passes after the curve refit left skia's own
+              outlines in ~20 glyphs per style; the masters must be on the grid to be made compatible)
+    dust      a contour under 30 units^2 (specks a boolean leaves)
 """
 import json
 import math
@@ -36,13 +50,13 @@ import pathops  # noqa: E402
 import ufoLib2  # noqa: E402
 from fontTools.pens.svgPathPen import SVGPathPen  # noqa: E402
 
-from pipeline import config as C, glyphs, topology  # noqa: E402
-from pipeline.geom import bounds, embolden, intersect, is_empty, remap, thin  # noqa: E402
+from pipeline import config as C, glyphs, topology, unweld  # noqa: E402
+from pipeline.geom import bounds, difference, embolden, intersect, is_empty, remap, thin  # noqa: E402
 from pipeline.proportional import runs  # noqa: E402
 from pipeline.sans import components  # noqa: E402
 
 UFO = Path(os.environ.get("CC_UFO_DIR", ROOT / "build" / "ufo"))
-OUT = ROOT / "build" / "audit"
+OUT = UFO.parent / "audit"  # beside the glyph sets it measured: scratch builds keep their own
 WRAP = 24000  # units: sheet rows break here so glyphs stay large enough to judge
 LINES = 12    # scanlines each way in a shape signature
 TAN = math.tan(math.radians(-C.ITALIC_ANGLE))
@@ -118,14 +132,19 @@ def measure(items, italic, stem):
         for k, (dx, dy) in ((1.0, (0.0, 0.0)), (1.06, (0.013, 0.007))):
             try:
                 qq = q if not dx else remap(q, lambda x, y: (x + dx, y + dy))
-                a = 1 - abs(embolden(thin(qq, 0.2 * k * stem), 0.2 * k * stem).area) / ink
+                opened = embolden(thin(qq, 0.2 * k * stem), 0.2 * k * stem)
+                # both ways: the area alone read 0.86 on a plain tack (skia returned a wrong opening)
+                a = min(1 - abs(opened.area) / ink, abs(difference(qq, embolden(opened, 0.5)).area) / ink)
                 b = abs(thin(embolden(qq, 0.15 * k * stem), 0.15 * k * stem).area) / ink - 1
                 spike.append(a)
                 slit.append(b)
             except pathops.PathOpsError:
                 pass
         if len(spike) == 2:
-            m["spike"], m["slit"] = round(min(spike), 4), round(min(slit), 4)
+            m["spike"], m["crowded"] = round(min(spike), 4), round(min(slit), 4)
+            t14 = unweld.tight(q)
+            if t14 is not None:
+                m["slit"] = round(t14)
         else:
             m["skia"] = True
         try:
@@ -152,7 +171,7 @@ def measure_style(stem_name):
     cache = OUT / f"{stem_name}.json"
     if cache.exists():
         got = json.loads(cache.read_text())
-        if got.get("stamp") == stamp:
+        if got.get("stamp") == stamp and got.get("v") == 5:
             return got
     font = ufoLib2.Font.open(d)
     italic = stem_name.endswith("Italic")
@@ -163,7 +182,13 @@ def measure_style(stem_name):
         return p
     lp = path("l")
     stem = _stem(remap(lp, lambda x, y: (x - y * TAN, y)) if italic else lp)
-    got = dict(stamp=stamp, stem=stem, cap=bounds(path("H"))[3], xh=bounds(path("x"))[3],
+    grid = {}
+    for g in font:
+        off = g.width != round(g.width) or any(pt.x != round(pt.x) or pt.y != round(pt.y) for c in g.contours for pt in c.points)
+        specks = sum(abs(c.area) < topology.DUST for c in path(g.name).contours) if len(g.contours) else 0
+        if off or specks:
+            grid[g.name] = [off, specks]
+    got = dict(stamp=stamp, v=5, grid=grid, stem=stem, cap=bounds(path("H"))[3], xh=bounds(path("x"))[3],
                glyphs=measure(((g.name, path(g.name), g.width, list(g.unicodes)) for g in font), italic, stem))
     OUT.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(got))
@@ -264,10 +289,11 @@ def judge(data, fira):
                     # gaps close and corners sharpen steadily with weight: a glitch is a jump against the
                     # weights next to it (both sides, or the one side an end weight has)
                     i = order_all.index(w)
-                    for kind, floor in (("spike", 0.035), ("slit", 0.03)) if m["cat"][0] in "LNMP" else ():  # symbols: outlines are thin by design
+                    for kind, floor, least in (("spike", 0.035, 0.004), ("crowded", 0.03, 0.004), ("slit", unweld.TIGHT_FLOOR, 40)) \
+                            if m["cat"][0] in "LNMP" else ():  # symbols: outlines are thin by design
                         beside = [ms[x][kind] for x in order_all[max(0, i - 1):i] + order_all[i + 1:i + 2] if kind in ms[x]]
-                        if kind in m and beside and m[kind] > floor and m[kind] > 2.5 * max(max(beside), 0.004):
-                            flag(kind, styles[w], n, f"({m[kind]:.3f} vs {max(beside):.3f})")
+                        if kind in m and beside and m[kind] > floor and m[kind] > 2.5 * max(max(beside), least):
+                            flag(kind, styles[w], n, f"({m[kind]:.3g} vs {max(beside):.3g})")
                     if m.get("near"):
                         flag("near", styles[w], n)
                     if m.get("skia"):
@@ -280,6 +306,11 @@ def judge(data, fira):
             for w in ws:
                 style, D = styles[w], data[styles[w]]
                 cmap = {m["u"]: (n, m) for n, m in G[w].items()}
+                for n, (off, specks) in D.get("grid", {}).items():  # every glyph, unencoded and exempt ones too
+                    if off:
+                        flag("offgrid", style, n)
+                    if specks:
+                        flag("dust", style, n, f"({specks})")
                 for n, m in G[w].items():
                     if "ink" not in m:
                         continue
@@ -334,7 +365,7 @@ def check(jobs):
     total = 0
     for kind, per in found.items():
         n = sum(len(v) for v in per.values())
-        total += 0 if kind in ("strange", "unmeasured") else n
+        total += 0 if kind in ("strange", "unmeasured", "crowded") else n
         glyphs_hit = {}
         for style, names in per.items():
             for x in names:
@@ -342,7 +373,7 @@ def check(jobs):
         print(f"== {kind}: {n} in {len(per)} styles, {len(glyphs_hit)} glyphs")
         for g, where in sorted(glyphs_hit.items(), key=lambda kv: -len(kv[1]))[:400]:
             print(f"   {g}: {len(where)}: {' '.join(where[:8])}{' …' if len(where) > 8 else ''}")
-    print(f"{len(stems)} styles, findings (without 'strange', 'unmeasured'): {total}")
+    print(f"{len(stems)} styles, findings (without 'strange', 'unmeasured', 'crowded'): {total}")
     return total
 
 
@@ -430,10 +461,141 @@ def sheet(out_dir, styles):
         print(out_dir / f"{stem}.svg")
 
 
+# ---------- pair gaps ----------
+
+PAIR_ROW = 4   # units between the rows the ink edges are read on
+PAIR_MIN = 6   # a text face keeps this much white between two letters
+PAIR_PUNCT = ".,:;!?'\"()[]{}-/\u2013\u2014\u00ab\u00bb\u2018\u2019\u201c\u201d\u201e\u2026\u00bf\u00a1"
+PAIR_RANGES = ((0x21, 0x17F), (0x218, 0x21B), (0x386, 0x3CE), (0x400, 0x45F), (0x490, 0x491))
+
+
+def _pair_script(u):
+    ch = chr(u)
+    cat = unicodedata.category(ch)
+    if cat == "Nd" or ch in PAIR_PUNCT:
+        return "any"
+    if cat[0] != "L" or not any(a <= u <= b for a, b in PAIR_RANGES):
+        return None
+    word = unicodedata.name(ch, "").split(" ")[0]
+    return word if word in ("LATIN", "GREEK", "CYRILLIC") else None
+
+
+def pairs_style(stem_name):
+    """-> {touch, under, pairs, ligs, worst: [(gap, text, left glyph, right glyph)]} for one UFO."""
+    import uharfbuzz as hb
+    from io import BytesIO
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    font = ufoLib2.Font.open(UFO / f"{stem_name}.ufo")
+    order = list(font.glyphOrder)
+    cmap = {u: g.name for g in font for u in g.unicodes}
+    # shaping-only font: the UFO's glyph order, advances and features, empty outlines (GSUB is what counts)
+    fb = FontBuilder(C.UPM, isTTF=True)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap(cmap)
+    empty = TTGlyphPen(None).glyph()
+    fb.setupGlyf({n: empty for n in order})
+    fb.setupHorizontalMetrics({n: (round(font[n].width), 0) for n in order})
+    fb.setupHorizontalHeader()
+    fb.setupMaxp()
+    addOpenTypeFeaturesFromString(fb.font, font.features.text or "")
+    bio = BytesIO()
+    fb.font.save(bio)
+    hbf = hb.Font(hb.Face(hb.Blob(bio.getvalue())))
+    side = {(k.startswith("public.kern1"), m): k for k, ms in font.groups.items() if k.startswith("public.kern") for m in ms}
+    kerning = dict(font.kerning)
+
+    def kern(l, r):
+        for a in (l, side.get((True, l))):
+            for b in (r, side.get((False, r))):
+                if a and b and (a, b) in kerning:
+                    return kerning[a, b]
+        return 0
+
+    ys = list(range(C.DESCENT, C.ASCENT + 1, PAIR_ROW))
+    prof = {}
+
+    def edges(name):
+        """Per row: (white right of the ink up to the advance, white left of the ink), None on empty rows."""
+        if name not in prof:
+            p = pathops.Path()
+            font[name].draw(p.getPen(glyphSet=font))
+            adv = font[name].width
+            rr = runs(p, ys) if not is_empty(p) else []
+            rows = [(i, adv - r[-1][1], r[0][0]) for i, r in enumerate(rr) if r]
+            prof[name] = (rows, min((a for _, a, _ in rows), default=1e9), min((b for _, _, b in rows), default=1e9),
+                          {i: b for i, _, b in rows})
+        return prof[name]
+
+    chars = [(u, s) for u, s in ((u, _pair_script(u)) for u in sorted(cmap)) if s]
+    out = dict(touch=0, under=0, pairs=0, ligs=0, worst=[])
+    seen = {}
+    for ua, sa in chars:
+        for ub, sb in chars:
+            if sa != sb and "any" not in (sa, sb):
+                continue
+            b = hb.Buffer()
+            b.add_str(chr(ua) + chr(ub))
+            b.guess_segment_properties()
+            hb.shape(hbf, b)
+            names = [order[i.codepoint] for i in b.glyph_infos]
+            if len(names) != 2:
+                out["ligs"] += 1
+                continue
+            out["pairs"] += 1
+            key = tuple(names)
+            if key not in seen:
+                (ra, amin, _, _), (_, _, bmin, lb) = edges(names[0]), edges(names[1])
+                k = kern(*names)
+                gap = None
+                if amin + bmin + k < PAIR_MIN:  # else no row can be under it
+                    gap = min((a + lb[i] for i, a, _ in ra if i in lb), default=None)
+                    gap = None if gap is None else gap + k
+                seen[key] = gap
+            gap = seen[key]
+            if gap is not None and gap < PAIR_MIN:
+                out["under"] += 1
+                out["touch"] += gap <= 0
+                out["worst"].append((round(gap, 1), chr(ua) + chr(ub), names[0], names[1]))
+    out["worst"].sort()
+    return out
+
+
+def pairs(jobs):
+    stems = sorted(p.stem for p in UFO.glob("ComicClank*.ufo"))
+    with ProcessPoolExecutor(jobs) as ex:
+        data = dict(zip(stems, ex.map(pairs_style, stems)))
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "pairs.json").write_text(json.dumps(data, indent=1, ensure_ascii=False))
+    print(f"shaped pairs with kerning on, rows {PAIR_ROW} units apart; touch: gap <= 0; under: gap < {PAIR_MIN}")
+    for fam in C.FAMILIES:
+        mine = {s: d for s, d in data.items() if s.split("-")[0] == C.file_stem(fam, "Regular", False).split("-")[0]}
+        if not mine:
+            continue
+        print(f"== {fam}: {sum(d['touch'] for d in mine.values())} touch or overlap, {sum(d['under'] for d in mine.values())} "
+              f"under {PAIR_MIN}, of {sum(d['pairs'] for d in mine.values())} pairs in {len(mine)} styles")
+        for s, d in mine.items():
+            print(f"   {s.split('-')[1]}: touch {d['touch']}, under {PAIR_MIN}: {d['under']}, pairs {d['pairs']}, ligatures skipped {d['ligs']}")
+        worst = sorted((g, t, s.split("-")[1], a, b) for s, d in mine.items() for g, t, a, b in d["worst"])
+        seen, n = set(), 0
+        print("   worst 20 (gap, pair, style; each pair once, its worst style):")
+        for g, t, s, a, b in worst:
+            if t in seen:
+                continue
+            seen.add(t)
+            print(f"     {g:7.1f}  {t}  {s}  ({a} {b})")
+            n += 1
+            if n == 20:
+                break
+
+
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[:1] == ["sheet"]:
         sheet(a[1], a[2:])
+    elif a[:1] == ["pairs"]:
+        pairs(int(a[a.index("-j") + 1]) if "-j" in a else 6)
     elif a[:1] == ["flags"]:
         flags(a[1], a[2:])
     else:
