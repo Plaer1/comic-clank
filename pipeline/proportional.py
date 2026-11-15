@@ -246,7 +246,6 @@ class Spacing:
 # shift of the input, else keep the un-processed input and count it here.
 GUARD_RETRIES = Counter()  # step -> results fixed by the retry
 GUARD_FAILS = Counter()    # step -> inputs kept as they were
-WELDS = Counter()          # step -> results refused because they welded pieces
 
 
 def _shrunk(q, p, a0):
@@ -411,7 +410,7 @@ def _pwl(old, new):
 PULL = 0.25  # share of Fira's mono pull-together kept for pieces that move as a whole
 
 
-def _map_cells(p, old, new, stem, plain=None, comp=1.0):
+def _map_cells(p, old, new, stem, plain=None):
     """Map artwork drawn on `old` cell boundaries onto `new` boundaries (x only).
     plain: per new cell, the plain character's ink span (x0, x1); Fira's cell centre maps to its
     centre. None = cell boxes. Pieces that fit one cell move as a whole: centred on the plain
@@ -449,8 +448,7 @@ def _map_cells(p, old, new, stem, plain=None, comp=1.0):
             moved.append(translate(q, mids[j] + (cx - oc) * slope * PULL - cx))
         else:
             a = (f(x1) - f(x0)) / (x1 - x0)
-            q = remap(q, lambda x, y: (f(x), y))
-            placed.append(hcompensate(q, a, stem * comp) if comp else q)
+            placed.append(hcompensate(remap(q, lambda x, y: (f(x), y)), a, stem))
     # Whole pieces keep their width while cells shrink: nudge off any collision. Right to left, so
     # a dot pushed away from the remapped `=` of `..=` in turn pushes its left neighbour.
     for q in reversed(moved):
@@ -475,24 +473,14 @@ def _map_cells(p, old, new, stem, plain=None, comp=1.0):
 
 
 def map_cells(p, old, new, stem, plain=None):
-    """_map_cells, or (if skia still raises somewhere in it, or it welds pieces) the bare x remap:
-    right place, right advance, stems un-compensated."""
-    f = _pwl(old, new)
-    want = topology.of_path(p)
-    for comp in (1.0, 0.75, 0.5, 0.25, 0.0):
-        try:
-            out = _map_cells(p, old, new, stem, plain, comp)
-        except PathOpsError:
-            continue
-        got = topology.of_path(out)
-        # narrower cells with the strokes put back at full weight weld what Fira draws apart (the two
-        # bars of ||= became one fat bar, the bar of <|> met its brackets): then with less of the
-        # stroke weight put back, as much as keeps them apart; last the bare remap, which cannot weld
-        if not (want and got) or got[0] >= want[0]:
-            return out
-        WELDS["map_cells"] += 1
-    GUARD_FAILS["map_cells"] += 1
-    return remap(p, lambda x, y: (f(x), y))
+    """_map_cells, or (if skia still raises somewhere in it) the bare x remap: right place, right
+    advance, stems un-compensated."""
+    try:
+        return _map_cells(p, old, new, stem, plain)
+    except PathOpsError:
+        GUARD_FAILS["map_cells"] += 1
+        f = _pwl(old, new)
+        return remap(p, lambda x, y: (f(x), y))
 
 
 # ---------- the stage ----------
