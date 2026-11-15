@@ -20,6 +20,7 @@ Self-check and proofs: `uv run python -m pipeline.polish` (see _main).
 """
 import bisect
 import math
+import gc
 import multiprocessing
 import os
 import time
@@ -988,8 +989,16 @@ def polish(gs, jobs=None):
     jobs = min(8, os.cpu_count() or 1) if jobs is None else jobs
     batches = [work[i::jobs * 8] for i in range(jobs * 8)]  # interleaved: heavy glyphs cluster by name
     if jobs > 1:
-        with multiprocessing.get_context("fork").Pool(jobs) as pool:
-            done = pool.map(_job, batches)
+        # The build's segmentation faults were the cyclic garbage collector running in these forked
+        # workers (8 of 9 recorded: "Garbage-collecting" under _grid). Frozen, what the parent holds
+        # (every glyph set of the style, as skia paths) is out of the workers' collections: they
+        # only ever collect what they made themselves.
+        gc.freeze()
+        try:
+            with multiprocessing.get_context("fork").Pool(jobs) as pool:
+                done = pool.map(_job, batches)
+        finally:
+            gc.unfreeze()
     else:
         done = map(_job, batches)
     res = {name: (rec, rep) for batch in done for name, rec, rep in batch}
