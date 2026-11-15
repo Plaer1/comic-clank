@@ -577,7 +577,8 @@ def _run(paths, rebuild, ref):
         new = {w: P._build(res[w]) for w in live}
         dev = {w: (P.deviation(new[w], old[w]) if res[w] != raw[w] else 0.0) for w in live}
         # a master must keep the topology and may not come to cross itself (unless it did before)
-        whole = {w: res[w] == raw[w] or (_sound(new[w], topo) if _sound(old[w], topo) else topology.of_path(new[w]) == topo) for w in live}
+        whole = {w: res[w] == raw[w] or (_sound(new[w], own) if _sound(old[w], own) else topology.of_path(new[w]) == own)
+                 for w in live for own in [topology.of_path(old[w])]}
         bad = [w for w in live[1:] if dev[w] > MAX_DEV or not whole[w]]
         if not bad and (dev[ref] > MAX_DEV or not whole[ref]):
             bad = live[1:]
