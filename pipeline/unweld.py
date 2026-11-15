@@ -605,9 +605,8 @@ def unweld(gs):
     new = {}
     named = name_reference()
     for name, g in gs.items():
-        if name in named and not is_empty(g.path) and (not g.unicodes or all(0x2400 <= u <= 0x243F for u in g.unicodes)):
-            # no code point reference (or a control picture, which that reference leaves out; tiles and
-            # braille stay out of this): Fira's glyph of the same name says how many pieces it has. Only a
+        if name in named and not is_empty(g.path) and not g.unicodes:
+            # no code point reference: Fira's glyph of the same name says how many pieces it has. Only a
             # weld is undone, and never in a piece of a sequence (.seq, .spacer): those join their
             # neighbours at the cell edge, and their parts stay where they are.
             have, want = pieces(name), named[name][0]

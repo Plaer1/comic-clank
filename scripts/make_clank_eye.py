@@ -71,10 +71,12 @@ def lens(pen):
     pen.moveTo(LENS_L); pen.qCurveTo(LENS_UP, LENS_R); pen.qCurveTo(LENS_DOWN, LENS_L); pen.closePath()
 
 
-def mark(stroke, eye, solid, max_width=None):
-    """The mark in font units, HEIGHT tall from BASE. stroke = triangle stroke in font units."""
+def mark(stroke, eye, solid, max_width=None, iris_k=1.0):
+    """The mark in font units, HEIGHT tall from BASE. stroke = triangle stroke in font units.
+    iris_k: the iris (and its glint) drawn this much smaller about its own centre."""
     def build(w):
-        iris = difference(disc(IRIS, IRIS_R), disc(GLINT, GLINT_R))
+        gx, gy = IRIS[0] + (GLINT[0] - IRIS[0]) * iris_k, IRIS[1] + (GLINT[1] - IRIS[1]) * iris_k
+        iris = difference(disc(IRIS, IRIS_R * iris_k), disc((gx, gy), GLINT_R * iris_k))
         if solid:  # filled triangle, eye knocked out, iris left solid
             fill, inner = Path(), Path()
             tri(fill.getPen())
@@ -126,20 +128,51 @@ def entry(p, mono):
     return {"d": pen.getCommands(), "adv": adv}
 
 
+IRIS_GAP = 8.0   # units of white a redrawn iris keeps to the lids (the approved light weights keep 2 to 10)
+IRIS_STEPS = (1.0, 0.96, 0.92, 0.88, 0.84, 0.8, 0.76, 0.72, 0.68, 0.64, 0.6)
+
+
+def iris_clear(p, gap):
+    """Is the iris a piece of its own, `gap` away from the lids? (From Medium up the heavier
+    line and the dynamics welded it to the upper lid in the mono eye, at Bold in the others:
+    the mark then changed its pieces with the weight.)"""
+    from pipeline import unweld
+    from pipeline.sans import components
+    parts = [c for c in components(p) if abs(c.area) >= 30]
+    return len(parts) == 2 and not (gap and unweld._welds(parts, [bounds(c) for c in parts], gap / 2))
+
+
 def main():
-    data = {}
+    """Entries whose iris stands clear stay exactly as baked (the approved drawings). One whose
+    iris meets a lid is drawn again with the iris smaller, in steps, until it is clear: lines
+    and dynamics keep their weight."""
+    data = json.loads(OUT.read_text()) if OUT.exists() else {}
+    redrawn = {}
     for weight in C.WEIGHTS:
-        for name, solid in (("clank.eye", False), ("clank.eye.solid", True)):
-            stroke, eye = STROKE[weight]
-            data[f"{name}/{weight}"] = entry(jazzy(mark(stroke, eye, solid), stroke), False)
-            # the mono eye is ~0.65 the size: lighter line and dynamics, or the eye fills in at Bold
-            m = 0.8 * stroke
-            data[f"{name}/{weight}/mono"] = entry(jazzy(mark(m, eye, solid, MONO_WIDTH - 20), 0.65 * m), True)
-            stroke, eye = SLAB_STROKE[weight]
-            data[f"{name}/{weight}/slab"] = entry(mark(stroke, eye, solid), False)
+        stroke, eye = STROKE[weight]
+        m = 0.8 * stroke   # the mono eye is ~0.65 the size: lighter line and dynamics, or the eye fills in at Bold
+        ss, se = SLAB_STROKE[weight]
+        variants = (("", lambda k: jazzy(mark(stroke, eye, False, iris_k=k), stroke), False, stroke * eye),
+                    ("/mono", lambda k: jazzy(mark(m, eye, False, MONO_WIDTH - 20, iris_k=k), 0.65 * m), True, m * eye),
+                    ("/slab", lambda k: mark(ss, se, False, iris_k=k), False, ss * se))
+        for suffix, draw, mono, line in variants:
+            key = f"clank.eye/{weight}{suffix}"
+            for k in IRIS_STEPS:
+                p = draw(k)
+                # as drawn: any white at all will do (that is the approved eye). Smaller: a real gap.
+                if iris_clear(p, 0.0 if k == 1 else IRIS_GAP):
+                    break
+            if k < 1 or key not in data:
+                data[key] = entry(p, mono)
+                redrawn[key] = k
+            skey = f"clank.eye.solid/{weight}{suffix}"
+            if skey not in data:  # the solid eye has no line to meet: baked once
+                sdraw = {"": lambda: jazzy(mark(stroke, eye, True), stroke), "/mono": lambda: jazzy(mark(m, eye, True, MONO_WIDTH - 20), 0.65 * m),
+                         "/slab": lambda: mark(ss, se, True)}[suffix]
+                data[skey] = entry(sdraw(), mono)
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(data, indent=1) + "\n")
-    print("wrote", OUT, len(data), "outlines")
+    print("wrote", OUT, len(data), "outlines; iris drawn smaller in", redrawn)
 
 
 if __name__ == "__main__":

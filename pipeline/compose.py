@@ -37,7 +37,9 @@ from glyphsLib import glyphdata
 
 from . import config as C
 from . import glyphs, topology
-from .geom import bounds, intersect, is_empty, remap, translate, union
+from pathops import PathOpsError
+
+from .geom import bounds, clean, embolden, intersect, is_empty, remap, thin, translate, union
 from .glyphs import GlyphSet
 
 SOURCES = {  # origin -> [(file, master index, units scale)]
@@ -241,6 +243,16 @@ def _picture(g, ts, out, fira):
         cp = _transform(cg.path, t)
         if is_empty(cp):
             continue
+        tc = topology.of_path(cp)
+        if tc and tc[0] > 1:
+            # a letter in two pieces (K: arm and stem, 20 units apart at full size) is 7 apart at this
+            # size and meets at some weights only: joined at every weight (a closing by 5)
+            try:
+                shut = clean(thin(embolden(cp, 5.0), 5.0))
+                if (topology.of_path(shut) or tc)[1] == tc[1]:
+                    cp = shut
+            except PathOpsError:
+                pass
         x0, y0, x1, _ = bounds(cp)
         cx, foot = dx + (x0 + x1) / 2, dy + y0
         if fg is not None and not is_empty(fg.path):
