@@ -468,18 +468,36 @@ def _sound(q, p, a0):
     return ink(intersect(q, p)) >= 0.99 * a0
 
 
-def grow_guarded(step, p, tag, fallback=None):
+def grow_guarded(step, p, tag, fallback=None, reach=None):
     """Run an ink-adding step and check the result (_sound). On failure (or a pathops
     error) retry once on a tiny shift of the input, then try `fallback`; if nothing is
-    sound keep the input and count it."""
+    sound keep the input and count it.
+    Too much ink is not sound either: skia now and then fills white it should leave (the wedge in
+    the a of Regular @, the whole ring of Slab Medium @), and such a result has every bit of p's
+    ink. The limit is p grown evenly by `reach` (the most the step grows an edge) where that is
+    given, else what the fallback draws."""
     a0 = ink(p)
+    most = None
+    if reach is not None:
+        try:
+            most = ink(embolden(p, reach + 2.0))
+            most = most * 1.01 + 50.0 if most >= a0 else None  # (a limit skia got wrong is no limit)
+        except PathOpsError:
+            pass
+    elif fallback is not None:
+        # the fallback draws the same growth another way: the two agree within 0.4% of the ink on every
+        # Comic Neue glyph but the one skia got wrong (Regular @: 10.9% more)
+        try:
+            most = ink(fallback(p)) + 0.02 * a0
+        except PathOpsError:
+            pass
     for fn, dx, dy, bucket in ((step, 0.0, 0.0, None), (step, 0.013, 0.007, GUARD_RETRIES), (fallback, 0.0, 0.0, GUARD_FALLBACKS)):
         if fn is None:
             continue
         try:
             q = fn(translate(p, dx, dy) if dx else p)
             q = translate(q, -dx, -dy) if dx else q
-            if _sound(q, p, a0):
+            if _sound(q, p, a0) and (most is None or ink(q) <= most):
                 if bucket is not None:
                     bucket[tag] += 1
                 return q
@@ -502,7 +520,7 @@ def _glyph(g, s, base, track, r, xh, tan, stem, ref):
         up = taller_x(up, xh)
     _, y0, _, y1 = bounds(up)
     p = slant(up)
-    p = unslant(grow_guarded(lambda q: keep_counters(embolden(q, base), q, base, HOLE_MIN * stem), p, "embolden"))
+    p = unslant(grow_guarded(lambda q: keep_counters(embolden(q, base), q, base, HOLE_MIN * stem), p, "embolden", reach=base))
     if s > 0:
         p = clean(level(p, y0, y1, base, xh if kind == "x" else C.CAP))
         ts, (n0, h0, a0) = C.top_s(s), shape(p)

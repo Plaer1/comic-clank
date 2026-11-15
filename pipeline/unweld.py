@@ -10,9 +10,11 @@ that changes the holes or misses the piece count is dropped.
 """
 import math
 import unicodedata
+from functools import lru_cache
 
-from . import topology
-from .geom import CubicPen, Path, bounds, clean, copy, difference, embolden, intersect, is_empty, remap, thin, translate, union
+from . import glyphs, topology
+from .geom import (CubicPen, Path, bounds, clean, copy, difference, embolden, intersect, is_empty, rect, remap,
+                   round_corners, thin, translate, union)
 from .sans import components
 from fontTools.pens.recordingPen import RecordingPen
 from pathops import LineCap, LineJoin, PathOpsError
@@ -504,6 +506,58 @@ def settle(p, stem, floor=TIGHT_FLOOR):
         return p
 
 
+AT_GAP = 0.3  # x stem: white between the bowl's terminal and the stem of the a in @ (Comic Neue Regular: 0.3)
+
+
+def open_at(p, stem):
+    """@ with the bowl of its a open, or None when it is open already (or is not a shape this
+    knows). Comic Neue draws the bowl's terminal 32 units above the round top of the a's stem: a
+    level gap from the counter out to the right. Its Bold lets the two meet, and every weight
+    stage here closes the gap from SemiBold on. The owner wants one structure at all weights: the
+    gap is cut where the lighter weights have it, level, from the right corner of the counter
+    (where terminal and stem meet) out to the white, AT_GAP x stem high, its new corners rounded.
+    No stroke changes weight."""
+    q = clean(p)
+    t = topology.of_path(q)
+    g = max(AT_GAP * stem, 16.0)
+    shut = q
+    if t and t[1] == 0:  # open, but by less than half the gap (a hairline at Medium): found on the outline with that closed
+        try:
+            shut = clean(thin(embolden(q, g / 4), g / 4))
+        except PathOpsError:
+            return None
+    ts = topology.of_path(shut)
+    if not t or not ts or ts != (t[0], 1):
+        return None
+    cs = [c for c in shut.contours if abs(c.area) >= topology.DUST]
+    outer = max(cs, key=lambda c: abs(c.area)).clockwise
+    hole = Path()
+    next(c for c in cs if c.clockwise != outer).draw(hole.getPen())
+    _, _, x1, _ = bounds(hole)
+    tip = bounds(intersect(hole, rect(x1 - 3, -5000, x1 + 1, 5000)))   # the counter's right corner
+    yc = (tip[1] + tip[3]) / 2
+    for reach in (0.5, 0.8, 1.1, 1.5, 2.0):
+        box = (x1 - 3, yc - g / 2, x1 + reach * stem, yc + g / 2)
+        try:
+            r = clean(difference(q, rect(*box)))
+            if topology.of_path(r) != (t[0], 0) or abs(r.area) < 0.9 * abs(q.area):
+                continue
+            near = rect(box[0] - g, box[1] - g, box[2] + g, box[3] + g)
+            soft = clean(union(difference(r, near), intersect(round_corners(r, g / 4), near)))
+            return soft if topology.of_path(soft) == (t[0], 0) else r
+        except PathOpsError:
+            continue
+    return None
+
+
+@lru_cache(maxsize=None)
+def name_reference():
+    """glyph name -> (pieces, holes) of Fira's own glyph of that name (wght 400): the reference for
+    glyphs without a code point (ligatures, alternates) and for the control pictures, which the
+    code point reference leaves out."""
+    return {n: t for n, t in ((n, topology.of_path(g.path)) for n, g in glyphs.fira(400.0).items() if not is_empty(g.path)) if t}
+
+
 def wanted(gs, by, u, pieces):
     """Pieces character u should have here, or None when the upstream drawing can't say."""
     ref = topology.reference()
@@ -533,7 +587,21 @@ def unweld(gs):
 
     LEFT.clear()
     new = {}
+    named = name_reference()
     for name, g in gs.items():
+        if name in named and not is_empty(g.path) and (
+                not g.unicodes or all(any(a <= u <= b for a, b in topology.EXEMPT) for u in g.unicodes)):
+            # no code point reference: Fira's glyph of the same name says how many pieces it has. Only a
+            # weld is undone, and never in a piece of a sequence (.seq, .spacer): those join their
+            # neighbours at the cell edge, and their parts stay where they are.
+            have, want = pieces(name), named[name][0]
+            if have and have < want and ".seq" not in name and ".spacer" not in name and g.origin != "mark":
+                q = split(g.path, want)
+                if q is None:
+                    LEFT[name] = (have, want)
+                else:
+                    new[name] = snap(q, g.path)
+            continue
         for u in g.unicodes:
             want, have = wanted(gs, by, u, pieces), pieces(name)
             if not want or not have:
@@ -559,6 +627,16 @@ def unweld(gs):
             else:
                 new[name] = snap(q, g.path)
             break
+    at = by.get(0x40)
+    if at and at in gs and "l" in gs and not is_empty(gs[at].path) and not is_empty(gs["l"].path):
+        from .proportional import runs
+        r = runs(gs["l"].path, [300])[0]
+        try:
+            q = open_at(new.get(at, gs[at].path), min(max(r[0][1] - r[0][0], 40.0), 200.0)) if r else None
+        except PathOpsError:
+            q = None
+        if q is not None:
+            new[at] = snap(q, gs[at].path)
     return gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g)
 
 

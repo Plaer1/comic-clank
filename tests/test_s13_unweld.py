@@ -86,3 +86,17 @@ def test_mono_fit_rejects_a_collapsed_counter():
     assert mono._worse(a, difference(rect(0, 0, 300, 300), rect(145, 140, 155, 150)))      # 100: filled
     assert not mono._worse(a, difference(rect(0, 0, 210, 300), rect(84, 120, 126, 170)))   # condensed to 0.7: 2100
     assert not mono._worse(rect(0, 0, 300, 300), rect(0, 0, 200, 300))
+
+
+def test_at_keeps_its_bowl_open():
+    """Comic Neue Bold closes the bowl of the a in @; the owner wants Regular's structure at every weight."""
+    from pipeline import glyphs
+    for it in (False, True):
+        bold, reg = glyphs.neue("Bold", it), glyphs.neue("Regular", it)
+        p = bold[bold.by_unicode()[0x40]].path
+        assert topology.of_path(p) == (1, 1)
+        q = unweld.open_at(p, 96)
+        assert q is not None and topology.of_path(q) == (1, 0) and abs(q.area) > 0.95 * abs(p.area)
+        assert unweld.tight(q, 8) < unweld.TIGHT_FLOOR             # a real gap: nothing under 16 units left where it was cut
+        assert unweld.open_at(q, 96) is None                       # settled
+        assert unweld.open_at(reg[reg.by_unicode()[0x40]].path, 63) is None   # Regular is open as drawn: not touched

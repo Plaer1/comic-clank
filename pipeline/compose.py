@@ -227,6 +227,43 @@ def _ligature(g, ts, parts, out, fira):
     return (path if path is not None else g.path), advs[-1]
 
 
+PICTURE_GAP = 14  # white the small letters of a control picture keep between them
+
+
+def _picture(g, ts, out, fira):
+    """A control picture (U+2400-243F: NUL, DLE ...): Fira sets three small letters side by side,
+    200 units apart. Each of ours goes where Fira's stands: same ink centre, same foot. They were
+    placed as marks on the first letter, which piled all three onto it. Our letters are wider than
+    Fira's: where two would touch, all are drawn that much smaller, each about its own foot."""
+    parts = []
+    for (comp, dx, dy), t in zip(g.components, ts):
+        cg, fg = out[comp], fira.get(comp)
+        cp = _transform(cg.path, t)
+        if is_empty(cp):
+            continue
+        x0, y0, x1, _ = bounds(cp)
+        cx, foot = dx + (x0 + x1) / 2, dy + y0
+        if fg is not None and not is_empty(fg.path):
+            fx0, fy0, fx1, _ = bounds(translate(_transform(fg.path, t), dx, dy))
+            cx, foot = (fx0 + fx1) / 2, fy0
+        parts.append((cp, cx, foot))
+    if not parts:
+        return g.path
+    row = sorted((p for p in parts), key=lambda p: p[1])
+    k = 1.0
+    for (a, ca, fa), (b, cb, fb) in zip(row, row[1:]):
+        (a0, _, a1, _), (b0, _, b1, _) = bounds(a), bounds(b)
+        if abs(fa - fb) < 40 and cb - ca > 1:  # two letters on one line
+            k = min(k, (cb - ca - PICTURE_GAP) / max((a1 - a0 + b1 - b0) / 2, 1.0))
+    path = None
+    for cp, cx, foot in parts:
+        x0, y0, x1, _ = bounds(cp)
+        mx = (x0 + x1) / 2
+        q = remap(cp, lambda x, y, mx=mx, y0=y0: (cx + (x - mx) * k, foot + (y - y0) * k))
+        path = q if path is None else union(path, q)
+    return path
+
+
 def _is_italic(gs):
     """Slant check on `l`: stem centre drifts right going up."""
     l = gs.get("l")
@@ -291,6 +328,10 @@ def recompose(gs):
         if parts:
             path, adv = _ligature(g, ts, parts, out, fira)
             out[name] = g.with_(path=path, adv=adv, origin="built")
+            state[name] = True
+            return True
+        if len(g.components) > 1 and all(t is not None for t in ts) and g.unicodes and all(0x2400 <= u <= 0x243F for u in g.unicodes):
+            out[name] = g.with_(path=_picture(g, ts, out, fira), origin="built")
             state[name] = True
             return True
         base_name, bdx, bdy = g.components[0]

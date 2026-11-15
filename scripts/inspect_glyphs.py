@@ -31,6 +31,10 @@ What check looks for, and the bug each kind was added for:
     near      pieces of a composite or fraction closer than 8 units (they weld at small sizes)
     spill     mono: letter ink outside the cell; proportional: marks of a capital far left of its cell
     width     mono: an advance that is not 600 (0 for marks)
+    weightdep pieces or holes of a glyph are not the same at all five weights: every glyph with ink, with or
+              without a code point, control pictures too (clank.eye is drawn per weight on purpose)
+    ... (no code point)  welded / broke apart / new hole / filled counter against Fira's glyph of the same
+              name, for glyphs the code point reference does not cover (ligatures, alternates, U+2400-243F)
     offgrid   a point that is not on the integer grid (passes after the curve refit left skia's own
               outlines in ~20 glyphs per style; the masters must be on the grid to be made compatible)
     dust      a contour under 30 units^2 (specks a boolean leaves)
@@ -171,7 +175,7 @@ def measure_style(stem_name):
     cache = OUT / f"{stem_name}.json"
     if cache.exists():
         got = json.loads(cache.read_text())
-        if got.get("stamp") == stamp and got.get("v") == 5:
+        if got.get("stamp") == stamp and got.get("v") == 6:
             return got
     font = ufoLib2.Font.open(d)
     italic = stem_name.endswith("Italic")
@@ -188,7 +192,13 @@ def measure_style(stem_name):
         specks = sum(abs(c.area) < topology.DUST for c in path(g.name).contours) if len(g.contours) else 0
         if off or specks:
             grid[g.name] = [off, specks]
-    got = dict(stamp=stamp, v=5, grid=grid, stem=stem, cap=bounds(path("H"))[3], xh=bounds(path("x"))[3],
+    topo = {}
+    for g in font:
+        if len(g.contours):
+            t = topology.of_path(path(g.name))
+            if t:
+                topo[g.name] = list(t)
+    got = dict(stamp=stamp, v=6, grid=grid, topo=topo, stem=stem, cap=bounds(path("H"))[3], xh=bounds(path("x"))[3],
                glyphs=measure(((g.name, path(g.name), g.width, list(g.unicodes)) for g in font), italic, stem))
     OUT.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(got))
@@ -303,9 +313,30 @@ def judge(data, fira):
                     ha, hb = ms[a]["holes"], ms[b]["holes"]
                     if letter and len(ha) == len(hb) and any(x < 0.55 * y for x, y in zip(ha, hb)):
                         flag("starved", styles[a], n, f"(vs {b})")
+            # every glyph with ink: the same pieces and holes at every weight
+            T = {w: data[styles[w]].get("topo", {}) for w in ws}
+            if len(ws) > 1:
+                for n in sorted(set().union(*T.values())):
+                    seen = [tuple(T[w][n]) for w in ws if n in T[w]]
+                    if len(set(seen)) > 1 and not n.startswith("clank.eye"):
+                        usual = tuple(T["Regular"][n]) if n in T.get("Regular", {}) else max(set(seen), key=seen.count)
+                        for w in ws:
+                            if n in T[w] and tuple(T[w][n]) != usual:
+                                flag("weightdep", styles[w], n, f"({T[w][n][0]},{T[w][n][1]} vs {usual[0]},{usual[1]})")
+            named = unweld.name_reference()
             for w in ws:
                 style, D = styles[w], data[styles[w]]
                 cmap = {m["u"]: (n, m) for n, m in G[w].items()}
+                for n, t in T[w].items():  # no code point reference: Fira's glyph of the same name
+                    if n in G[w] or n not in named:
+                        continue
+                    (a, b), (ra, rb) = t, named[n]
+                    for kind, hit in (("welded", a < ra), ("broke apart", a > ra), ("new hole", b > rb), ("filled counter", b < rb)):
+                        if hit:
+                            flag(f"{kind} (no code point)", style, n, f"({a},{b} vs {ra},{rb})")
+                at = cmap.get(0x40)
+                if at and "ink" in at[1] and (at[1]["pieces"], len(at[1]["holes"])) != ref.get(0x40):
+                    flag("new hole", style, at[0], " (the bowl of the a in @ must stay open)")
                 for n, (off, specks) in D.get("grid", {}).items():  # every glyph, unencoded and exempt ones too
                     if off:
                         flag("offgrid", style, n)
