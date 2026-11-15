@@ -337,6 +337,9 @@ def _slot(pts, width):
     return clean(out)
 
 
+RUNS_THROUGH = 0.15  # share of a pocket the slot must cover to stand in for it (the mouth of @'s ring: under 0.05; s: over 0.2)
+
+
 def _reopen(bold, p, d, dy, name):
     """Undo white the embolden closed off: s's terminal reaching its spine, the spiral of @, the
     bar of a superior 3. Each new pocket is let out by one even slot (SLOT wide, smooth sides,
@@ -426,7 +429,7 @@ def _reopen(bold, p, d, dy, name):
     # bowl of germandbls) stays and is only let out
     # (only where the slot runs the pocket's length: the ring of Medium @ is such a pocket, shut at
     # its mouth, and with slots at the mouth alone it was filled from end to end: one blot)
-    fill = [h for h in new if sans.ink(thin(h, SLOT)) < topology.DUST and sans.ink(intersect(h, cut)) >= 0.5 * abs(h.area)] \
+    fill = [h for h in new if sans.ink(thin(h, SLOT)) < topology.DUST and sans.ink(intersect(h, cut)) >= RUNS_THROUGH * abs(h.area)] \
         if not is_empty(cut) else []
     tidy = lambda g: clean(_join([c for c in proportional.pieces(g) if abs(c.area) >= topology.DUST]))  # less skia's specks
     q = tidy(difference(union(bold, _join(fill)) if fill else bold, cut)) if not is_empty(cut) else bold
