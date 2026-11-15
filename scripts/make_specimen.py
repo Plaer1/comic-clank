@@ -4,6 +4,8 @@
 
 The page loads the font files next to it (relative @font-face URLs), so it shows exactly
 what is in the folder. Open it from that folder; it does not embed the fonts.
+A family folder with a `Variable` subfolder (ComicClank[wght].ttf, ComicClank-Italic[wght].ttf)
+also gets a row set in the variable font, with a weight slider (300-700).
 """
 import html
 import sys
@@ -52,6 +54,8 @@ const t=document.getElementById('t'), s=document.getElementById('s'), out=docume
 const apply=()=>{document.querySelectorAll('.sample').forEach(e=>e.textContent=t.value||t.placeholder);
   document.documentElement.style.setProperty('--size',s.value+'px');out.textContent=s.value+' px';};
 t.addEventListener('input',apply);s.addEventListener('input',apply);apply();
+document.querySelectorAll('input.wght').forEach(r=>{const set=()=>{r.closest('.var').querySelectorAll('.text').forEach(e=>e.style.fontWeight=r.value);
+  r.nextElementSibling.textContent=r.value;};r.addEventListener('input',set);set();});
 document.fonts.ready.then(()=>{const bad=[...document.querySelectorAll('[data-font]')].filter(e=>!document.fonts.check('20px "'+e.dataset.font+'"'));
   if(bad.length)document.getElementById('warn').textContent='Fonts did not load for '+bad.length+' rows. Open this file from inside the font folder.';});
 """
@@ -85,6 +89,16 @@ def main():
             fmt = {"otf": "opentype", "ttf": "truetype", "woff2": "woff2"}[f.suffix[1:]]
             faces.append(f'@font-face{{font-family:"{css_name}";font-weight:{w};font-style:{"italic" if it else "normal"};'
                          f'src:url("{quote(str(f.relative_to(root)))}") format("{fmt}")}}')
+        var = sorted((d / "Variable").glob("*[[]wght].*")) if (d / "Variable").is_dir() else []
+        for f in var:
+            faces.append(f'@font-face{{font-family:"{css_name}v";font-weight:300 700;font-style:{"italic" if "Italic" in f.name else "normal"};'
+                         f'src:url("{quote(str(f.relative_to(root)))}") format("{"woff2" if f.suffix == ".woff2" else "truetype"}")}}')
+        slider = var and (
+            f'<h3>Variable font</h3><div class="var"><div class="bar" style="position:static;border:0;margin:0"><label>Weight '
+            f'<input class="wght" type="range" min="300" max="700" value="400" aria-label="Weight of {html.escape(d.name)}"><span></span></label></div>'
+            + "".join(f'<div class="style"><small>{html.escape(f.name)}</small><div class="text sample" data-font="{css_name}v" '
+                      f'style="font-family:{css_name}v;font-style:{"italic" if "Italic" in f.name else "normal"}"></div></div>' for f in var)
+            + "</div>") or ""
         rows = "".join(
             f'<div class="style"><small>{html.escape(label)} · {w}</small>'
             f'<div class="text sample" data-font="{css_name}" style="font-family:{css_name};font-weight:{w};font-style:{"italic" if it else "normal"}"></div></div>'
@@ -94,7 +108,7 @@ def main():
             for name, text in LINES)
         kinds = ", ".join(s.name for s in sorted(d.iterdir()) if s.is_dir())
         secs.append(f'<section id="f{i}"><h2>{html.escape(d.name)}</h2><p class="note">{len(st)} styles · formats in the folder: {kinds}</p>'
-                    f'<h3>Every style</h3>{rows}<h3>Character sets, Regular</h3>{extra}</section>')
+                    f'{slider}<h3>Every style</h3>{rows}<h3>Character sets, Regular</h3>{extra}</section>')
     other = []
     for d in sorted(p for p in root.iterdir() if p.is_dir() and not styles(p)):
         files = "".join(f"<div>{html.escape(f.name)}</div>" for f in sorted(d.iterdir()))

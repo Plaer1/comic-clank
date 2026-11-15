@@ -1,8 +1,12 @@
-"""Build Comic Clank: pipeline -> UFO -> fontmake (OTF + TTF).
+"""Build Comic Clank: pipeline -> one master UFO per weight, for each family and slant
+-> point-compatible masters -> one variable TTF (wght 300-700), and the five static fonts, each
+compiled from its own master (OTF, TTF, WOFF2; hinted). No static font is an interpolation.
 
-  uv run python scripts/build.py                 # all 30
-  uv run python scripts/build.py -f Sans -w Regular --upright
-  uv run python scripts/build.py --ufo-only      # skip fontmake
+  uv run python scripts/build.py                 # everything: 16 variable fonts, 80 static
+  uv run python scripts/build.py -f Sans --upright
+  uv run python scripts/build.py --ufo-only      # the master UFOs only (the slow part)
+  uv run python scripts/build.py --refont        # fonts from the master UFOs in build/ufo; skip the pipeline
+  uv run python scripts/build.py --refont --variable-only
 """
 import argparse
 import os
@@ -15,12 +19,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+import ufoLib2  # noqa: E402
 from fontTools.ttLib import TTFont  # noqa: E402
 
 from pipeline import assemble, config as C, family, polish, unweld  # noqa: E402
 
 BUILD = Path(os.environ.get("CC_BUILD_DIR", ROOT / "build"))  # per-worker build dirs avoid races
 UFO_DIR = BUILD / "ufo"
+MASTER_DIR = BUILD / "masters"  # compatible masters, designspaces, the variable fonts as fontmake writes them
 FONT_DIR = BUILD / "fonts"
 
 
@@ -56,25 +62,15 @@ def _fresh(p, since):
     return since and p.exists() and p.stat().st_mtime > since
 
 
-def build_style(args):
-    families, weight, italic, ufo_only, resume, refont, since = args
+def build_masters(families, weight, italic, resume, since):
+    """Pipeline -> one master UFO per family, for one weight and slant."""
     done = []
     for fam in families:
         stem = C.file_stem(fam, weight, italic)
-        otf, ttf = FONT_DIR / fam / f"{stem}.otf", FONT_DIR / fam / f"{stem}.ttf"
-        # a retry after a crash: what this run already finished stays
-        made = _fresh(UFO_DIR / f"{stem}.ufo" / "glyphs" / "contents.plist", since)
-        if made and (ufo_only or (_fresh(ttf.with_suffix(".woff2"), since) and _fresh(otf, since))):
-            done.append(stem)
-            continue
-        refont = refont or made
-        if resume and otf.exists() and ttf.exists():  # hinting is the last step: fpgm marks a finished font
-            if b"fpgm" not in ttf.read_bytes()[:4096] or not ttf.with_suffix(".woff2").exists():
-                hint(otf, ttf)
-            done.append(stem)
-            continue
         path = UFO_DIR / f"{stem}.ufo"
-        if not (refont and path.exists()):  # --refont: recompile the UFO already built (build-step changes only)
+        mark = path / "glyphs" / "contents.plist"
+        # a retry after a crash: what this run already finished stays
+        if not (_fresh(mark, since) or (resume and mark.exists())):
             # polish last and only here: it is slow, and stage tests don't need it
             gs = polish.polish(family.build(fam, weight, italic), jobs=2)
             # once more on the refitted curves: skia cannot always judge the raw outlines, and a
@@ -82,67 +78,151 @@ def build_style(args):
             gs = unweld.unbubble(unweld.dehair(unweld.unweld(gs)))
             if not C.FAMILIES[fam]["mono"]:
                 gs = unweld.tuck_in(gs)  # a mark that stepped left gets its room again
-            ufo = assemble.to_ufo(gs, fam, weight, italic)
-            ufo.save(path, overwrite=True)
-        if not ufo_only:
-            subprocess.check_call(
-                ["fontmake", "-u", str(path), "-o", "otf", "ttf", "--subroutinizer", "compreffor",
-                 "--overlaps-backend", "pathops",  # outlines are already unioned; pathops is much faster
-                 "--filter", "...", "--filter", "pipeline.dust::DustFilter",  # after overlap removal
-                 "--output-dir", str(FONT_DIR / fam)],
-                stdout=subprocess.DEVNULL, env={**os.environ, "PYTHONPATH": str(ROOT)})
-            hint(otf, ttf)
+            assemble.to_ufo(gs, fam, weight, italic).save(path, overwrite=True)
         done.append(stem)
     return done
+
+
+def stand_in(sets):
+    """Chain test only (--stand-in), for use before pipeline/compat.py exists: a glyph whose masters
+    differ in structure takes Regular's outline in every master, so it does not change with weight.
+    Advances, kerning, marks and features still vary."""
+    ops = lambda g: [(v, len(pts)) for v, pts in g.path.segments]  # noqa: E731
+    ref = sets["Regular"]
+    out = {}
+    for w, gs in sets.items():
+        out[w] = gs.mapped(lambda g: g if all(ops(s[g.name]) == ops(ref[g.name]) for s in sets.values())
+                           else g.with_(path=ref[g.name].path))
+    return out, []
+
+
+def compatible(sets, jobs):
+    """-> (point-compatible glyph sets, names of the glyphs that could not be made compatible)."""
+    try:
+        from pipeline import compat
+    except ImportError:
+        sys.exit("pipeline/compat.py is missing: the masters cannot be made point-compatible, so no variable font. "
+                 "To test the rest of the build pass --stand-in (glyphs that differ between masters stay Regular).")
+    out = compat.compatible(sets, jobs=jobs)
+    return out, [n for n in out["Regular"].order if compat.REPORT[n]["how"] == "incompatible"]
+
+
+def build_fonts(fam, italic, a):
+    """Master UFOs of one family and slant -> variable TTF + the static fonts."""
+    out, vstem = FONT_DIR / fam, C.var_stem(fam, italic)
+    statics = {w: out / C.file_stem(fam, w, italic) for w in ([] if a.variable_only else C.WEIGHTS)}
+    files = [out / f"{vstem}.ttf", *(p.with_name(p.name + x) for p in statics.values() for x in (".otf", ".ttf", ".woff2"))]
+    if all(_fresh(p, a.since) for p in files) or (a.resume and all(p.exists() for p in files)):
+        return vstem
+    ufos = {w: ufoLib2.Font.open(UFO_DIR / f"{C.file_stem(fam, w, italic)}.ufo") for w in C.WEIGHTS}
+    sets = {w: assemble.glyph_set(u) for w, u in ufos.items()}
+    sets, odd = stand_in(sets) if a.stand_in else compatible(sets, a.jobs)
+    paths = {}
+    for w, u in ufos.items():
+        assemble.set_outlines(u, sets[w])
+        u.info.versionMajor, u.info.versionMinor = C.VERSION  # --refont: master UFOs may be older than the version
+        # one set of Windows metrics for the family and slant: they must not change along the axis
+        u.info.openTypeOS2WinAscent = max(x.info.openTypeOS2WinAscent for x in ufos.values())
+        u.info.openTypeOS2WinDescent = max(x.info.openTypeOS2WinDescent for x in ufos.values())
+        paths[w] = MASTER_DIR / f"{C.file_stem(fam, w, italic)}.ufo"
+    for w, u in ufos.items():
+        u.save(paths[w], overwrite=True)  # the static fonts' sources: every glyph as its master drew it
+    assemble.add_alternates(ufos, odd)
+    bad = assemble.incompatible(ufos)
+    if bad:
+        sys.exit(f"{vstem}: {len(bad)} glyphs are not point-compatible across the masters, e.g. {bad[:10]}")
+    vpaths = {w: MASTER_DIR / "variable" / p.name for w, p in paths.items()}
+    for w, u in ufos.items():
+        u.save(vpaths[w], overwrite=True)
+    print(f"{vstem}: {len(odd)} glyphs switch between drawings (not compatible): {' '.join(odd)}", flush=True)
+    ds = MASTER_DIR / f"{vstem.replace('[wght]', '')}.designspace"
+    assemble.designspace(fam, italic, vpaths, odd).write(ds)
+    # The masters' features differ (mark anchors are written as numbers), so ufo2ft compiles
+    # each master and varLib merges GPOS: kerning and mark positions then vary with the weight.
+    out.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    log = None if a.verbose else subprocess.DEVNULL
+    # No overlap removal and no filters in the variable font: either would break the point compatibility.
+    subprocess.run(["fontmake", "-m", str(ds), "-o", "variable", "--output-path", str(MASTER_DIR / f"{ds.stem}-VF.ttf")],
+                   check=True, timeout=3600, stdout=log, stderr=log, env=env)
+    font = TTFont(MASTER_DIR / f"{ds.stem}-VF.ttf")
+    assemble.finish_variable(font, fam, italic)
+    font.save(files[0])  # unhinted: neither autohinter does variable fonts
+    # The static fonts are compiled from their own master, as before the variable fonts: cut from the
+    # variable font they would be a unit off at Medium and SemiBold (deltas are rounded).
+    for w, stem in statics.items():
+        subprocess.run(
+            ["fontmake", "-u", str(paths[w]), "-o", "otf", "ttf", "--subroutinizer", "compreffor",
+             "--overlaps-backend", "pathops",  # outlines are already unioned; pathops is much faster
+             "--filter", "...", "--filter", "pipeline.dust::DustFilter",  # after overlap removal
+             "--output-dir", str(out)], check=True, timeout=3600, stdout=log, stderr=log, env=env)
+        hint(stem.with_name(stem.name + ".otf"), stem.with_name(stem.name + ".ttf"))
+    return vstem
+
+
+def run(jobs, n):
+    """jobs: [(label, command)]. One process each, at most n at a time. skia now and then takes a
+    process down with a segmentation fault: only that job is lost, and it is run again, keeping
+    what it had finished. Three tries, then the run fails."""
+    todo = list(jobs)
+    for attempt in range(3):
+        running, failed, queue = [], [], list(todo)
+        while queue or running:
+            while queue and len(running) < n:
+                job = queue.pop(0)
+                running.append((job, subprocess.Popen(job[1])))
+            time.sleep(1)
+            for job, proc in list(running):
+                code = proc.poll()
+                if code is not None:
+                    running.remove((job, proc))
+                    if code:
+                        print(f"{job[0]} exited {code} (try {attempt + 1})", flush=True)
+                        failed.append(job)
+        todo = failed
+        if not todo:
+            return
+    sys.exit(f"failed three times: {[label for label, _ in todo]}")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-f", "--family", action="append", choices=list(C.FAMILIES))
-    ap.add_argument("-w", "--weight", action="append", choices=list(C.WEIGHTS))
+    ap.add_argument("-w", "--weight", action="append", choices=list(C.WEIGHTS), help="masters to draw (the fonts need all five)")
     ap.add_argument("--upright", action="store_true")
     ap.add_argument("--italic", action="store_true")
-    ap.add_argument("--ufo-only", action="store_true")
-    ap.add_argument("--resume", action="store_true", help="keep fonts that are already built and hinted")
-    ap.add_argument("--refont", action="store_true", help="recompile fonts from the UFOs in build/ufo; skip the pipeline")
+    ap.add_argument("--ufo-only", action="store_true", help="draw the master UFOs; no fonts")
+    ap.add_argument("--resume", action="store_true", help="keep master UFOs and fonts that are already there")
+    ap.add_argument("--refont", action="store_true", help="fonts from the master UFOs in build/ufo; skip the pipeline")
+    ap.add_argument("--variable-only", action="store_true", help="the variable fonts only; no static fonts")
+    ap.add_argument("--stand-in", action="store_true", help="chain test without pipeline/compat.py: see stand_in()")
     ap.add_argument("-j", "--jobs", type=int, default=6)
-    ap.add_argument("--since", type=float, default=0.0, help="keep glyph sets and fonts newer than this epoch time")
-    ap.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("-v", "--verbose", action="store_true", help="show fontmake's log")
+    ap.add_argument("--since", type=float, default=0.0, help="keep master UFOs and fonts newer than this epoch time")
+    ap.add_argument("--child", choices=("masters", "fonts"), help=argparse.SUPPRESS)
     a = ap.parse_args()
     fams = a.family or list(C.FAMILIES)
-    styles = [(w, it) for w, it in C.STYLES
-              if (not a.weight or w in a.weight)
-              and not (a.upright and it) and not (a.italic and not it)]
-    UFO_DIR.mkdir(parents=True, exist_ok=True)
-    if a.child:  # one style, in this process
-        w, it = styles[0]
-        print("built", *build_style((fams, w, it, a.ufo_only, a.resume, a.refont, a.since)), flush=True)
+    slants = [it for it in (False, True) if not (a.upright and it) and not (a.italic and not it)]
+    for d in (UFO_DIR, MASTER_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+    if a.child == "masters":  # one weight and slant, every family asked for, in this process
+        print("built", *build_masters(fams, a.weight[0], slants[0], a.resume, a.since), flush=True)
         return
-    # One process per style (they share the base cache across families). skia now and then
-    # takes a process down with a segmentation fault: only that style is lost, and it is run
-    # again, keeping what it had finished. Three tries, then the run fails.
+    if a.child == "fonts":  # one family and slant
+        print("built", build_fonts(fams[0], slants[0], a), flush=True)
+        return
     since = a.since or time.time()
-    todo, flags = list(styles), [x for x, on in (("--ufo-only", a.ufo_only), ("--resume", a.resume), ("--refont", a.refont)) if on]
-    for attempt in range(3):
-        running, failed, queue = [], [], list(todo)
-        while queue or running:
-            while queue and len(running) < a.jobs:
-                w, it = queue.pop(0)
-                cmd = [sys.executable, __file__, "--child", "-w", w, "--italic" if it else "--upright", "--since", str(since),
-                       *flags, *(x for fam in fams for x in ("-f", fam))]
-                running.append(((w, it), subprocess.Popen(cmd)))
-            time.sleep(1)
-            for job in list(running):
-                code = job[1].poll()
-                if code is not None:
-                    running.remove(job)
-                    if code:
-                        print(f"style {C.style_name(*job[0])} exited {code} (try {attempt + 1})", flush=True)
-                        failed.append(job[0])
-        todo = failed
-        if not todo:
-            return
-    sys.exit(f"styles failed three times: {[C.style_name(*t) for t in todo]}")
+    base = [sys.executable, __file__, "--since", str(since),
+            *(x for x, on in (("--resume", a.resume), ("--variable-only", a.variable_only), ("--stand-in", a.stand_in), ("-v", a.verbose)) if on)]
+    slant = lambda it: "--italic" if it else "--upright"  # noqa: E731
+    if not a.refont:
+        # one process per master weight and slant: they share the base cache across families
+        run([(C.style_name(w, it), [*base, "--child", "masters", "-w", w, slant(it), *(x for fam in fams for x in ("-f", fam))])
+             for w in (a.weight or C.WEIGHTS) for it in slants], a.jobs)
+    if not a.ufo_only:
+        todo = [(fam, it) for fam in fams for it in slants]
+        share = str(max(1, a.jobs // len(todo)))  # compat's own worker processes: the spare ones when few fonts are built
+        run([(C.var_stem(fam, it), [*base, "-j", share, "--child", "fonts", "-f", fam, slant(it)]) for fam, it in todo], a.jobs)
 
 
 if __name__ == "__main__":

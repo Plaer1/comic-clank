@@ -1,4 +1,5 @@
 """Family matrix and design knobs. One place for every number the stages share."""
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -9,7 +10,9 @@ FIRA_VF = UPSTREAM / "fira-code" / "FiraCode-VF.ttf"
 OD_DIR = UPSTREAM / "opendyslexic"
 OVERRIDES = ROOT / "sources" / "overrides"  # hand-fixed glyphs, per family/style (optional)
 
-VERSION = (0, 1)
+# Font version follows pyproject: 0.2.0 -> (0, 200), written "Version 0.200" (minor has three digits).
+_v = [int(x) for x in tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"].split(".")]
+VERSION = (_v[0], _v[1] * 100 + _v[2])
 UPM = 1000
 
 # Vertical metrics. Neue cap/x-height; line metrics follow Fira (scaled) so box drawing tiles.
@@ -137,3 +140,8 @@ def style_name(weight: str, italic: bool) -> str:
 def file_stem(family: str, weight: str, italic: bool) -> str:
     fam = FAMILIES[family]["name"].replace(" ", "")
     return f"{fam}-{style_name(weight, italic).replace(' ', '')}"
+
+
+def var_stem(family: str, italic: bool) -> str:
+    """File name of a variable font: ComicClankMono[wght], ComicClankMono-Italic[wght]."""
+    return FAMILIES[family]["name"].replace(" ", "") + ("-Italic" if italic else "") + "[wght]"
