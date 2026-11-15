@@ -254,11 +254,29 @@ def dys_marks(u, kind, top):
     return out
 
 
+PINHOLE = 400.0  # units^2: a counter under this that was more than three times as large before the fit has filled
+
+
+def _counters(p):
+    cs = [c for c in clean(p).contours if abs(c.area) >= 30]
+    out = max(cs, key=lambda c: abs(c.area)).clockwise if cs else None
+    return sorted(abs(c.area) for c in cs if c.clockwise != out)
+
+
 def _worse(a, b):
     """Did b lose or gain a hole, or break into more pieces than a? (Fewer pieces is an
-    accent touching its letter: topology.py lists that as "merged", not as a defect.)"""
+    accent touching its letter: topology.py lists that as "merged", not as a defect.)
+    Or did a counter fill: still a hole, but a pinhole (Dyslexic Mono Bold ᾋ: the stroke weight
+    put back after condensing left 45 units^2 of A's 2905; ¼ ¾ Æ Ů likewise)."""
     ta, tb = of_path(a), of_path(b)
-    return bool(ta and tb) and (tb[1] != ta[1] or tb[0] > ta[0])
+    if not (ta and tb):
+        return False
+    if tb[1] != ta[1] or tb[0] > ta[0]:
+        return True
+    try:
+        return bool(ta[1]) and any(y < PINHOLE and y < 0.3 * x for x, y in zip(_counters(a), _counters(b)))
+    except PathOpsError:
+        return False
 
 
 def slab(p, kind, tail=True, flag=True, flag_w=None):

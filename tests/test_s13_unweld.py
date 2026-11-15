@@ -77,3 +77,12 @@ def test_results_stay_on_the_grid():
     assert unweld.snap(q, q) is q  # made from an outline off the grid (before the refit): left alone
     two = _all(rect(0, 0, 300, 500), rect(100, 504, 200, 600))
     assert unweld.on_grid(unweld.nudge(two))  # pieces step by whole units
+
+
+def test_mono_fit_rejects_a_collapsed_counter():
+    """Dyslexic Mono Bold ᾋ: the weight put back after condensing left 45 units^2 of A's counter; pieces and holes still matched."""
+    from pipeline import mono
+    a = difference(rect(0, 0, 300, 300), rect(120, 120, 180, 170))    # counter 3000
+    assert mono._worse(a, difference(rect(0, 0, 300, 300), rect(145, 140, 155, 150)))      # 100: filled
+    assert not mono._worse(a, difference(rect(0, 0, 210, 300), rect(84, 120, 126, 170)))   # condensed to 0.7: 2100
+    assert not mono._worse(rect(0, 0, 300, 300), rect(0, 0, 200, 300))
