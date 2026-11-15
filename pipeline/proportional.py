@@ -411,7 +411,7 @@ def _pwl(old, new):
 PULL = 0.25  # share of Fira's mono pull-together kept for pieces that move as a whole
 
 
-def _map_cells(p, old, new, stem, plain=None, comp=True):
+def _map_cells(p, old, new, stem, plain=None, comp=1.0):
     """Map artwork drawn on `old` cell boundaries onto `new` boundaries (x only).
     plain: per new cell, the plain character's ink span (x0, x1); Fira's cell centre maps to its
     centre. None = cell boxes. Pieces that fit one cell move as a whole: centred on the plain
@@ -450,7 +450,7 @@ def _map_cells(p, old, new, stem, plain=None, comp=True):
         else:
             a = (f(x1) - f(x0)) / (x1 - x0)
             q = remap(q, lambda x, y: (f(x), y))
-            placed.append(hcompensate(q, a, stem) if comp else q)
+            placed.append(hcompensate(q, a, stem * comp) if comp else q)
     # Whole pieces keep their width while cells shrink: nudge off any collision. Right to left, so
     # a dot pushed away from the remapped `=` of `..=` in turn pushes its left neighbour.
     for q in reversed(moved):
@@ -479,15 +479,15 @@ def map_cells(p, old, new, stem, plain=None):
     right place, right advance, stems un-compensated."""
     f = _pwl(old, new)
     want = topology.of_path(p)
-    for comp in (True, False):
+    for comp in (1.0, 0.75, 0.5, 0.25, 0.0):
         try:
             out = _map_cells(p, old, new, stem, plain, comp)
         except PathOpsError:
             continue
         got = topology.of_path(out)
-        # narrower cells with the strokes put back at full weight weld what Fira draws apart (the
-        # asterisks of ***, $ and > of $>, more of them the heavier the weight): then without the
-        # stroke compensation, then the bare remap, which cannot weld anything
+        # narrower cells with the strokes put back at full weight weld what Fira draws apart (the two
+        # bars of ||= became one fat bar, the bar of <|> met its brackets): then with less of the
+        # stroke weight put back, as much as keeps them apart; last the bare remap, which cannot weld
         if not (want and got) or got[0] >= want[0]:
             return out
         WELDS["map_cells"] += 1
