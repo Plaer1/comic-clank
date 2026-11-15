@@ -550,6 +550,22 @@ def open_at(p, stem):
     return None
 
 
+def at_open(gs):
+    """gs with the bowl of @ open (open_at). Run once, on the finished outlines of a family
+    (features.features_for): a weight stage after it would close the gap again, and the Slab
+    stage needs the bowl closed to keep its counter through the embolden."""
+    at = gs.by_unicode().get(0x40)
+    if not at or "l" not in gs or is_empty(gs[at].path) or is_empty(gs["l"].path):
+        return gs
+    from .proportional import runs
+    r = runs(gs["l"].path, [300])[0]
+    try:
+        q = open_at(gs[at].path, min(max(r[0][1] - r[0][0], 40.0), 200.0)) if r else None
+    except PathOpsError:
+        q = None
+    return gs if q is None else gs.mapped(lambda g: g.with_(path=snap(q, g.path)) if g.name == at else g)
+
+
 @lru_cache(maxsize=None)
 def name_reference():
     """glyph name -> (pieces, holes) of Fira's own glyph of that name (wght 400): the reference for
@@ -589,9 +605,9 @@ def unweld(gs):
     new = {}
     named = name_reference()
     for name, g in gs.items():
-        if name in named and not is_empty(g.path) and (
-                not g.unicodes or all(any(a <= u <= b for a, b in topology.EXEMPT) for u in g.unicodes)):
-            # no code point reference: Fira's glyph of the same name says how many pieces it has. Only a
+        if name in named and not is_empty(g.path) and (not g.unicodes or all(0x2400 <= u <= 0x243F for u in g.unicodes)):
+            # no code point reference (or a control picture, which that reference leaves out; tiles and
+            # braille stay out of this): Fira's glyph of the same name says how many pieces it has. Only a
             # weld is undone, and never in a piece of a sequence (.seq, .spacer): those join their
             # neighbours at the cell edge, and their parts stay where they are.
             have, want = pieces(name), named[name][0]
@@ -627,16 +643,6 @@ def unweld(gs):
             else:
                 new[name] = snap(q, g.path)
             break
-    at = by.get(0x40)
-    if at and at in gs and "l" in gs and not is_empty(gs[at].path) and not is_empty(gs["l"].path):
-        from .proportional import runs
-        r = runs(gs["l"].path, [300])[0]
-        try:
-            q = open_at(new.get(at, gs[at].path), min(max(r[0][1] - r[0][0], 40.0), 200.0)) if r else None
-        except PathOpsError:
-            q = None
-        if q is not None:
-            new[at] = snap(q, gs[at].path)
     return gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g)
 
 

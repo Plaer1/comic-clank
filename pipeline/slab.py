@@ -424,7 +424,10 @@ def _reopen(bold, p, d, dy, name):
                 done |= ks
     # a pocket no wider than two slots becomes the slot (one even channel); a wide one (the
     # bowl of germandbls) stays and is only let out
-    fill = [h for h in new if sans.ink(thin(h, SLOT)) < topology.DUST] if not is_empty(cut) else []
+    # (only where the slot runs the pocket's length: the ring of Medium @ is such a pocket, shut at
+    # its mouth, and with slots at the mouth alone it was filled from end to end: one blot)
+    fill = [h for h in new if sans.ink(thin(h, SLOT)) < topology.DUST and sans.ink(intersect(h, cut)) >= 0.5 * abs(h.area)] \
+        if not is_empty(cut) else []
     tidy = lambda g: clean(_join([c for c in proportional.pieces(g) if abs(c.area) >= topology.DUST]))  # less skia's specks
     q = tidy(difference(union(bold, _join(fill)) if fill else bold, cut)) if not is_empty(cut) else bold
     # Pockets still shut (the middle line breaks at a corner, or the pocket is a speck no line

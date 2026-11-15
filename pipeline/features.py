@@ -21,7 +21,7 @@ from functools import lru_cache
 import glyphsLib
 from fontTools.ttLib import TTFont
 
-from . import compose, config as C, marks as M
+from . import compose, config as C, marks as M, unweld
 from .geom import bounds, is_empty, remap, translate
 from .glyphs import GlyphSet
 
@@ -290,6 +290,7 @@ def mark_features(gs, mono, italic, drawn=None):
 
 
 def features_for(gs, family, weight="Regular", italic=False):
+    gs = unweld.at_open(gs)  # here: the one place every family passes last, after its weight stages
     gs, drawn = M.add_missing(gs, C.FAMILIES[family]["mono"], italic)  # all of U+0300-036F
     out = GlyphSet(gs).copy_meta(gs)
     moved, mark_fea = mark_features(gs, C.FAMILIES[family]["mono"], italic, drawn)
