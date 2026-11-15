@@ -379,10 +379,56 @@ def dehair(gs, r=4.0, least=0.006):
     return gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g)
 
 
+WELD_CUT = 2.0  # units cut to either side of a hairline weld (the gap it leaves survives the grid)
+
+
+def _uncork(p, want):
+    """p with its thinnest wall between a new counter and the white outside cut through, when that
+    makes its pieces and holes `want` for next to no ink; else None. The cut is a straight slot,
+    2 * WELD_CUT wide, from the counter's nearest corner to where its growth first breaks out."""
+    cs = [c for c in p.contours if abs(c.area) >= topology.DUST]
+    outer = max(cs, key=lambda c: abs(c.area)).clockwise
+    solid = Path()
+    for c in cs:
+        if c.clockwise == outer:
+            c.draw(solid.getPen())
+    solid = clean(solid)
+    for h in sorted((c for c in cs if c.clockwise != outer), key=lambda c: -abs(c.area)):
+        hole = Path()
+        h.draw(hole.getPen())
+        hole = clean(hole)
+        for d in (4, 8, 12, 16, 20, 26, 32, 40):
+            try:
+                leak = difference(embolden(hole, d), solid)
+                if is_empty(leak) or abs(leak.area) < 1:
+                    continue
+                (lx, ly), tip = _mid(leak), intersect(embolden(leak, d + 3), hole)
+                if is_empty(tip):
+                    break
+                hx, hy = _mid(tip)
+                n = math.hypot(lx - hx, ly - hy) or 1.0
+                ux, uy = (lx - hx) / n, (ly - hy) / n
+                a, b = (hx - 4 * ux, hy - 4 * uy), (lx + 4 * ux, ly + 4 * uy)
+                slot = Path()
+                pen = slot.getPen()
+                pen.moveTo((a[0] - uy * WELD_CUT, a[1] + ux * WELD_CUT))
+                pen.lineTo((b[0] - uy * WELD_CUT, b[1] + ux * WELD_CUT))
+                pen.lineTo((b[0] + uy * WELD_CUT, b[1] - ux * WELD_CUT))
+                pen.lineTo((a[0] + uy * WELD_CUT, a[1] - ux * WELD_CUT))
+                pen.closePath()
+                q = clean(difference(p, slot))
+            except PathOpsError:
+                break
+            if topology.of_path(q) == want and abs(q.area) > 0.995 * abs(p.area):
+                return q
+            break
+    return None
+
+
 def unbubble(gs, most=6000.0):
     """A counter the upstream drawing does not have, walled by a thin loop (the bubble on the arm of
     the SemiBold Italic combining r): the hole is filled. Only small holes, only where no upstream
-    master draws that many."""
+    master draws that many. A large one is a counter of the letter closed by a weld: see _uncork."""
     ok, new, by = topology.also_ok(), {}, gs.by_unicode()
     ref = dict(topology.reference())
     for u, ch in zip(range(0x363, 0x370), "aeioucdhmrtvx"):  # combining small letters: drawn here from our own letters
@@ -403,6 +449,12 @@ def unbubble(gs, most=6000.0):
             holes = sorted((c for c in cs if c.clockwise != outer), key=lambda c: abs(c.area))
             drop = [c for c in holes[:t[1] - ref[u][1]] if abs(c.area) < most]
             if len(drop) != t[1] - ref[u][1]:
+                # a real counter shut by a hairline weld (Serif Mono Bold ᾨ: the slab feet of Ω, 2 to 4
+                # units apart in the cell, meet): the weld is what an opening removes; cutting that one
+                # neck, WELD_CUT wide, must bring back the upstream pieces and holes for next to no ink
+                q = _uncork(p, (t[0], ref[u][1]))
+                if q is not None:
+                    new[name] = snap(q, g.path)
                 continue
             q = Path()
             for c in cs:

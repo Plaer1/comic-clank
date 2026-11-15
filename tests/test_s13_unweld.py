@@ -100,3 +100,13 @@ def test_at_keeps_its_bowl_open():
         assert unweld.tight(q, 8) < unweld.TIGHT_FLOOR             # a real gap: nothing under 16 units left where it was cut
         assert unweld.open_at(q, 96) is None                       # settled
         assert unweld.open_at(reg[reg.by_unicode()[0x40]].path, 63) is None   # Regular is open as drawn: not touched
+
+
+def test_hairline_weld_that_closes_a_counter_is_cut():
+    """Serif Mono Bold ᾨ: the slab feet of Ω met and shut the white of the letter in."""
+    arch = difference(rect(0, 0, 400, 500), rect(100, 0, 300, 400))                 # an open arch: no hole
+    shut = union(arch, rect(100, 0, 300, 30))                                       # feet joined by a bar 30 high
+    assert topology.of_path(shut) == (1, 1)
+    q = unweld._uncork(unweld.clean(shut), (1, 0))
+    assert q is not None and topology.of_path(q) == (1, 0) and abs(q.area) > 0.995 * abs(shut.area)
+    assert unweld._uncork(unweld.clean(difference(rect(0, 0, 400, 400), rect(100, 100, 300, 300))), (1, 0)) is None  # a real ring: walls too thick
