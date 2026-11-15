@@ -78,11 +78,15 @@ def test_names(path):
     for r in name.names:
         if r.nameID != 0:
             assert not [bad for bad in UPSTREAM_NAMES if bad in str(r)], (r.nameID, str(r))
-    assert name.getDebugName(1) == C.FAMILIES[fam]["name"]  # one family in the font menu, for every weight
+    family = C.FAMILIES[fam]["name"]
+    linked = weight in (None, "Regular", "Bold")  # None: a variable font
+    assert name.getDebugName(1) == (family if linked else f"{family} {C.style_name(weight, False)}")
+    assert (name.getDebugName(16) or name.getDebugName(1)) == family  # one family in the font menu, for every weight
     assert name.getDebugName(5) == "Version %d.%03d" % C.VERSION
     assert name.getDebugName(6) == C.file_stem(fam, weight or "Regular", italic)
     if weight:
-        assert name.getDebugName(2) == C.style_name(weight, italic)
+        assert name.getDebugName(2) == (C.style_name(weight, italic) if linked else "Italic" if italic else "Regular")
+        assert (name.getDebugName(17) or name.getDebugName(2)) == C.style_name(weight, italic)
         assert f["OS/2"].usWeightClass == C.WEIGHTS[weight]
     assert f["OS/2"].achVendID == "CLNK" and f["OS/2"].fsType == 0
 
@@ -212,4 +216,9 @@ def test_fontbakery_universal(path, tmp_path):
     subprocess.run(["fontbakery", "check-universal", "-q", "--json", str(report), str(path), *roman],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1800)
     fails = {c["key"][1] for s in json.loads(report.read_text())["sections"] for c in s["checks"] if c["result"] in ("FAIL", "ERROR")}
+    fails -= {"<FontBakeryCheck:fontdata_namecheck>"}  # asks a web service; crashes (KeyError 'data') when it does not answer: NOT RUN
+    if "[" not in path.name:  # the statics carry no STAT table (names 16/17 group them); the check is for STAT families
+        fails -= {"<FontBakeryCheck:opentype/STAT/ital_axis>"}
+    if path.suffix == ".otf":  # fontbakery 1.1.0 crashes here on CFF (reads glyf); test_mono_widths covers it
+        fails -= {"<FontBakeryCheck:opentype/monospace>"}
     assert not fails - KNOWN_FAILS, sorted(fails - KNOWN_FAILS)

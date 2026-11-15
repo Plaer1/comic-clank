@@ -13,21 +13,21 @@ from .geom import CubicPen, Path, bounds, is_empty
 from .glyphs import G, GlyphSet
 
 
+def names(i, fam, weight, italic):
+    """Standard naming: nameID 1/2 hold the four-style group ("<family> Light" + Regular/Italic for the
+    weights outside Regular and Bold), nameID 16/17 the whole family and the style (ufo2ft writes those)."""
+    linked = weight in ("Regular", "Bold")
+    i.familyName, i.styleName = fam, C.style_name(weight, italic)
+    i.styleMapFamilyName = fam if linked else f"{fam} {C.style_name(weight, False)}"
+    i.styleMapStyleName = (("bold " if weight == "Bold" else "") + ("italic" if italic else "")).strip() or "regular"
+    i.openTypeNameRecords = []
+
+
 def to_ufo(gs, family: str, weight: str, italic: bool) -> ufoLib2.Font:
     fam = C.FAMILIES[family]["name"]
     ufo = ufoLib2.Font()
     i = ufo.info
-    # One family name in every name record, so font menus list Light, Medium and SemiBold as styles of the family
-    # and not as extra "<family> Light" families. nameID 2 of the other weights is set by hand below:
-    # ufo2ft only writes the four RIBBI words there.
-    style = C.style_name(weight, italic)
-    ribbi = ("Bold " if weight == "Bold" else "") + ("Italic" if italic else "") or "Regular"
-    i.familyName = i.styleMapFamilyName = fam
-    i.styleName = style
-    i.styleMapStyleName = ribbi.strip().lower()
-    if weight not in ("Regular", "Bold"):
-        i.openTypeNameRecords = [dict(nameID=n, platformID=3, encodingID=1, languageID=0x409, string=v)
-                                 for n, v in ((2, style), (4, f"{fam} {style}"))]
+    names(i, fam, weight, italic)
     i.postscriptFontName = C.file_stem(family, weight, italic)
     i.versionMajor, i.versionMinor = C.VERSION
     i.unitsPerEm = C.UPM
