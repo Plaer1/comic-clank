@@ -576,8 +576,10 @@ def _run(paths, rebuild, ref):
             continue
         new = {w: P._build(res[w]) for w in live}
         dev = {w: (P.deviation(new[w], old[w]) if res[w] != raw[w] else 0.0) for w in live}
-        bad = [w for w in live[1:] if dev[w] > MAX_DEV or topology.of_path(new[w]) != topo]
-        if not bad and dev[ref] > MAX_DEV:
+        # a master must keep the topology and may not come to cross itself (unless it did before)
+        whole = {w: res[w] == raw[w] or (_sound(new[w], topo) if _sound(old[w], topo) else topology.of_path(new[w]) == topo) for w in live}
+        bad = [w for w in live[1:] if dev[w] > MAX_DEV or not whole[w]]
+        if not bad and (dev[ref] > MAX_DEV or not whole[ref]):
             bad = live[1:]
         if not bad:  # between neighbours; the master further from Regular takes the blame
             far = lambda w: abs(C.WEIGHTS[w] - C.WEIGHTS[ref])  # noqa: E731
@@ -586,7 +588,8 @@ def _run(paths, rebuild, ref):
             rep["dev"] = dev
             break
         for w in bad:
-            why[w] = "deviation %.2f" % dev[w] if dev[w] > MAX_DEV else ref + " deviation" if dev[ref] > MAX_DEV else "interpolation or topology"
+            why[w] = ("deviation %.2f" % dev[w] if dev[w] > MAX_DEV else ref + " deviation" if dev[ref] > MAX_DEV
+                      else ref + " topology" if not whole[ref] else "interpolation or topology")
             del cons[w]
         res = {ref: segs[ref]}
     rep["points"] = (sum(len(c) for c in segs[ref]), sum(len(c) for c in res[ref]))
