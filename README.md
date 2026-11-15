@@ -9,7 +9,7 @@
 
 A comic-hand type family that takes itself just seriously enough: friendly letters for prose, a real coding font with every Fira Code ligature, and a Dyslexic cut for readers who want the letters harder to mix up.
 
-Open source under the SIL Open Font License 1.1. Status: pre-release (0.2).
+Open source under the SIL Open Font License 1.1. Status: pre-release (0.3).
 
 ## The families
 
@@ -26,7 +26,7 @@ Open source under the SIL Open Font License 1.1. Status: pre-release (0.2).
 | **Comic Clank Slab** | Heavy display. |
 | **Comic Clank Slab Serif** | Heavy display with slabs. |
 
-Every family comes in five weights, upright and italic: 80 fonts.
+Every family comes in five weights, upright and italic: 80 fonts. Each family also comes as two variable fonts (upright and italic) with a weight axis from 300 to 700.
 
 <p align="center"><img src="docs/img/weights.png" alt="Light, Regular, Medium, SemiBold and Bold, upright and italic, with their weight values 300 to 700." width="100%"></p>
 
@@ -50,7 +50,7 @@ Latin with its accents, Cyrillic, Greek including polytonic, all 112 combining m
 
 ## Install
 
-The fonts are in [`fonts/`](fonts/), one folder per family, as hinted OTF and TTF, plus WOFF2 for the web. Use the OTF files unless something asks for TTF.
+The fonts are in [`fonts/`](fonts/), one folder per family, as hinted OTF and TTF, plus WOFF2 for the web. Use the OTF files unless something asks for TTF. `Variable/` holds the variable fonts (`[wght]` in the file name): one file for every weight between Light and Bold. They are not hinted; on low-resolution Windows screens the static files look crisper.
 
 - **Linux**: copy the files to `~/.local/share/fonts/`, then run `fc-cache -f`.
 - **macOS**: open the files in Font Book, or copy them to `~/Library/Fonts/`.
@@ -66,6 +66,16 @@ Web:
 }
 ```
 
+Variable, any weight from 300 to 700:
+
+```css
+@font-face {
+  font-family: "Comic Clank";
+  src: url("ComicClank[wght].ttf") format("truetype");
+  font-weight: 300 700;
+}
+```
+
 ## Build from source
 
 The fonts are generated: a Python pipeline in [`pipeline/`](pipeline/) reshapes the pinned upstream fonts in [`sources/upstream/`](sources/upstream/). There are no hand-drawn masters to open.
@@ -76,20 +86,22 @@ You need [uv](https://docs.astral.sh/uv/) and Python 3.11 to 3.13. uv installs e
 uv run python scripts/build.py
 ```
 
-That writes all 80 fonts to `build/fonts/<family>/` as OTF, TTF and WOFF2. It takes about an hour and a half on twelve cores. To build less:
+That draws the 80 master glyph sets (`build/ufo/`), then writes the 80 static fonts as OTF, TTF and WOFF2 and the 16 variable fonts to `build/fonts/<family>/`. It takes about two hours on twelve cores. To build less:
 
 ```bash
-uv run python scripts/build.py -f Mono -w Regular --upright
+uv run python scripts/build.py -f Mono --upright
 ```
 
 | Option | Meaning |
 |---|---|
 | `-f` | Family: `Sans`, `Serif`, `Mono`, `SerifMono`, `Dyslexic`, `DyslexicMono`, `Slab`, `SlabSerif`. Repeatable. |
-| `-w` | Weight: `Light`, `Regular`, `Medium`, `SemiBold`, `Bold`. Repeatable. |
+| `-w` | Masters to draw: `Light`, `Regular`, `Medium`, `SemiBold`, `Bold`. Repeatable. The fonts of a family need all five. |
 | `--upright`, `--italic` | One slant only. |
-| `-j N` | Styles built at once (default 6). |
+| `-j N` | Jobs at once (default 6). |
 | `--ufo-only` | Stop after the glyph sets (`build/ufo/`); no font files. |
 | `--refont` | Compile the glyph sets already in `build/ufo/` again; skip the pipeline. |
+| `--variable-only` | With `--refont`: the variable fonts only. |
+| `--resume` | Keep glyph sets and fonts that are already there. |
 
 Checks:
 
@@ -109,7 +121,13 @@ checks the compiled fonts.
 uv run pytest -q tests
 ```
 
-runs the stage tests (slow: they build glyph sets).
+runs the stage tests (slow: they build glyph sets) and the font gates in `tests/test_fonts.py`.
+
+```bash
+make release-check
+```
+
+runs the font gates on every file, with the ttx round trip. Add fontbakery with `CC_RELEASE=1 uv run --with fontbakery pytest -q tests/test_fonts.py --basetemp=build/pytest-tmp` (the temporary files are large; keep them off a small `/tmp`).
 
 The images on this page come from `scripts/make_branding.py` (needs ImageMagick). Linux console and GRUB fonts come from `scripts/make_psf.py`.
 

@@ -29,3 +29,10 @@ ChangeLog
   every glyph: welded accents separated, marks kept inside their cell, three
   slips of the Comic Neue release corrected (t cedilla, italic three quarters,
   Regular Italic eth), six two-letter Cyrillic glyphs set from whole letters.
+0.3 (2026-11) - Variable fonts: one per family and slant, weight 300 to 700, made
+  from the five weights with their outlines brought to one point structure. At
+  sign with an open bowl at every weight. Clank eye: iris clear of the lid in
+  the heavy Mono weights. Control pictures set as Fira Code sets them. Latin
+  kerning back to Comic Neue's values. Outlines on whole units. Light, Medium
+  and SemiBold named the standard way (name 1 carries the weight, 16/17 the
+  family). Caron anchor restored on an alternate l of the Dyslexic italics.
