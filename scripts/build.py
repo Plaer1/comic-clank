@@ -1,6 +1,6 @@
 """Build Comic Clank: pipeline -> one master UFO per weight, for each family and slant
--> point-compatible masters -> one variable TTF (wght 300-700), and the five static fonts, each
-compiled from its own master (OTF, TTF, WOFF2; hinted). No static font is an interpolation.
+-> the five static fonts, each compiled from its own master as drawn (OTF, TTF, WOFF2; hinted),
+and, from the same masters made point-compatible (pipeline/compat.py), one variable TTF (wght 300-700).
 
   uv run python scripts/build.py                 # everything: 16 variable fonts, 80 static
   uv run python scripts/build.py -f Sans --upright
@@ -26,7 +26,7 @@ from pipeline import assemble, config as C, family, polish, unweld  # noqa: E402
 
 BUILD = Path(os.environ.get("CC_BUILD_DIR", ROOT / "build"))  # per-worker build dirs avoid races
 UFO_DIR = BUILD / "ufo"
-MASTER_DIR = BUILD / "masters"  # compatible masters, designspaces, the variable fonts as fontmake writes them
+MASTER_DIR = BUILD / "masters"  # compatible masters, designspaces, variable fonts as fontmake writes them; static/: masters as drawn
 FONT_DIR = BUILD / "fonts"
 
 
@@ -93,7 +93,7 @@ def stand_in(sets):
     for w, gs in sets.items():
         out[w] = gs.mapped(lambda g: g if all(ops(s[g.name]) == ops(ref[g.name]) for s in sets.values())
                            else g.with_(path=ref[g.name].path))
-    return out
+    return out, []
 
 
 def stop(message):
@@ -111,9 +111,9 @@ def compatible(sets, jobs):
     # rebuild: a glyph whose masters cannot share one structure is remade from Regular's drawing in the
     # masters that differ (owner's decision), so every glyph can vary. compat.REPORT says which ("fallback").
     out = compat.compatible(sets, jobs=jobs, rebuild=True)
-    rebuilt = [n for n, r in compat.REPORT.items() if r["how"] == "fallback"]
-    print(f"compat: {len(rebuilt)} glyphs remade from Regular in some master: {' '.join(rebuilt)}", flush=True)
-    return out
+    remade = sorted(n for n, r in compat.REPORT.items() if r["how"] == "fallback")
+    print(f"compat: {len(remade)} glyphs remade from Regular in some master: {' '.join(remade)}", flush=True)
+    return out, remade
 
 
 def build_fonts(fam, italic, a):
@@ -124,21 +124,27 @@ def build_fonts(fam, italic, a):
     if all(_fresh(p, a.since) for p in files) or (a.resume and all(p.exists() for p in files)):
         return vstem
     ufos = {w: ufoLib2.Font.open(UFO_DIR / f"{C.file_stem(fam, w, italic)}.ufo") for w in C.WEIGHTS}
-    sets = {w: assemble.glyph_set(u) for w, u in ufos.items()}
-    sets = stand_in(sets) if a.stand_in else compatible(sets, a.jobs)
-    paths = {}
+    paths, drawn = {}, {}
+    (MASTER_DIR / "static").mkdir(exist_ok=True)
     for w, u in ufos.items():
-        assemble.set_outlines(u, sets[w])
         u.info.versionMajor, u.info.versionMinor = C.VERSION  # --refont: master UFOs may be older than the version
         # one set of Windows metrics for the family and slant: they must not change along the axis
         u.info.openTypeOS2WinAscent = max(x.info.openTypeOS2WinAscent for x in ufos.values())
         u.info.openTypeOS2WinDescent = max(x.info.openTypeOS2WinDescent for x in ufos.values())
         paths[w] = MASTER_DIR / f"{C.file_stem(fam, w, italic)}.ufo"
+        drawn[w] = MASTER_DIR / "static" / paths[w].name
+        if not a.variable_only:
+            u.save(drawn[w], overwrite=True)  # the static fonts' source: the master as the pipeline drew it
+    sets = {w: assemble.glyph_set(u) for w, u in ufos.items()}
+    sets, remade = stand_in(sets) if a.stand_in else compatible(sets, a.jobs)
+    assemble.set_outlines(ufos, sets)
     bad = assemble.incompatible(ufos)
     if bad:
         stop(f"{vstem}: {len(bad)} glyphs are not point-compatible across the masters, so no variable font: {' '.join(bad)}")
     for w, u in ufos.items():
-        u.save(paths[w], overwrite=True)  # one set of masters for the variable font and the static fonts
+        u.save(paths[w], overwrite=True)  # the variable font's masters
+    # the glyphs the variable font draws differently from the static fonts (tests/test_fonts.py reads this)
+    (MASTER_DIR / f"{vstem}.remade.txt").write_text("".join(f"{n}\n" for n in remade))
     ds = MASTER_DIR / f"{vstem.replace('[wght]', '')}.designspace"
     assemble.designspace(fam, italic, paths).write(ds)
     # The masters' features differ (mark anchors are written as numbers), so ufo2ft compiles
@@ -152,11 +158,12 @@ def build_fonts(fam, italic, a):
     font = TTFont(MASTER_DIR / f"{ds.stem}-VF.ttf")
     assemble.finish_variable(font, fam, italic)
     font.save(files[0])  # unhinted: neither autohinter does variable fonts
-    # The static fonts are compiled from their own master, as before the variable fonts: cut from the
-    # variable font they would be a unit off at Medium and SemiBold (deltas are rounded).
+    # The static fonts are compiled from the masters as the pipeline drew them, exactly as before the
+    # variable fonts: their look must not move, and compat's masters are redrawn (within 1.5 units,
+    # and a few glyphs remade from Regular).
     for w, stem in statics.items():
         subprocess.run(
-            ["fontmake", "-u", str(paths[w]), "-o", "otf", "ttf", "--subroutinizer", "compreffor",
+            ["fontmake", "-u", str(drawn[w]), "-o", "otf", "ttf", "--no-subroutinize",  # hint() subroutinizes, after hinting
              "--overlaps-backend", "pathops",  # outlines are already unioned; pathops is much faster
              "--filter", "...", "--filter", "pipeline.dust::DustFilter",  # after overlap removal
              "--output-dir", str(out)], check=True, timeout=3600, stdout=log, stderr=log, env=env)

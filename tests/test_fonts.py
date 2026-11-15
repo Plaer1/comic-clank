@@ -136,9 +136,10 @@ pipeline_dust = 30  # pipeline/dust.py AREA: contours the compile drops
 
 @pytest.mark.parametrize("path", STATICS, ids=ids)
 def test_static_equals_its_master(path):
-    """No static font is an interpolation: each is compiled from its own master (build/masters)."""
+    """No static font is an interpolation, and none is redrawn: each is compiled from its own master
+    as the pipeline drew it (build/masters/static)."""
     fam, weight, italic = _style(path)
-    ufo = BUILD / "masters" / f"{C.file_stem(fam, weight, italic)}.ufo"
+    ufo = BUILD / "masters" / "static" / f"{C.file_stem(fam, weight, italic)}.ufo"
     if not ufo.exists():
         pytest.skip("no master UFO beside the fonts")
     master, f = ufoLib2.Font.open(ufo), TTFont(path)
@@ -168,6 +169,22 @@ def test_variable_is_its_masters_at_their_weights(path):
         assert not off, f"wght {value}: {len(off)} glyphs differ from the master, e.g. {off[:10]}"
 
 
+@pytest.mark.parametrize("path", [p for p in STATICS if p.suffix == ".ttf"], ids=ids)
+def test_static_against_variable(path):
+    """A static font and the variable font at the same weight draw the same, within 2 units, except
+    the glyphs compat remade from Regular (listed by the build in build/masters/<variable font>.remade.txt)."""
+    fam, weight, italic = _style(path)
+    var = path.parent / f"{C.var_stem(fam, italic)}.ttf"
+    listed = BUILD / "masters" / f"{C.var_stem(fam, italic)}.remade.txt"
+    if not (var.exists() and listed.exists()):
+        pytest.skip("no variable font, or no list of remade glyphs, beside the static font")
+    f, v = TTFont(path), TTFont(var)
+    ours, theirs = f.getGlyphSet(), v.getGlyphSet(location={"wght": C.WEIGHTS[weight]})
+    off = {n for n in f.getGlyphOrder() if abs(ours[n].width - theirs[n].width) > 1 or _differs(_shape(ours[n], ours), _shape(theirs[n], theirs), 2)}
+    print(f"{path.name}: {len(off)} glyphs differ from the variable font at wght {C.WEIGHTS[weight]}: {' '.join(sorted(off))}")
+    assert not off - set(listed.read_text().split()), sorted(off - set(listed.read_text().split()))[:20]
+
+
 @pytest.mark.parametrize("path", SLOW, ids=ids)
 def test_ttx_round_trip(path, tmp_path):
     """dump, compile, dump: the two dumps are equal."""
@@ -190,7 +207,9 @@ def test_fontbakery_universal(path, tmp_path):
     if not shutil.which("fontbakery"):
         pytest.skip("fontbakery is not installed: gate NOT RUN")
     report = tmp_path / "fb.json"
-    subprocess.run(["fontbakery", "check-universal", "-q", "--json", str(report), str(path)],
+    # an italic variable font is checked with its upright one: alone it fails "no matching Roman font"
+    roman = [str(path.with_name(path.name.replace("-Italic[", "[")))] if "-Italic[" in path.name else []
+    subprocess.run(["fontbakery", "check-universal", "-q", "--json", str(report), str(path), *roman],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1800)
     fails = {c["key"][1] for s in json.loads(report.read_text())["sections"] for c in s["checks"] if c["result"] in ("FAIL", "ERROR")}
     assert not fails - KNOWN_FAILS, sorted(fails - KNOWN_FAILS)

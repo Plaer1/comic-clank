@@ -4,6 +4,7 @@ import math
 import ufoLib2
 from fontTools.designspaceLib import DesignSpaceDocument
 from fontTools.otlLib.builder import buildStatTable
+from fontTools.pens.recordingPen import RecordingPen
 from fontTools.ttLib import newTable
 from fontTools.ttLib.tables.ttProgram import Program
 
@@ -90,13 +91,43 @@ def glyph_set(ufo) -> GlyphSet:
     return gs
 
 
-def set_outlines(ufo, gs):
-    """Put the outlines of `gs` into `ufo`. Advances, kerning and features stay as they are."""
-    for name, g in gs.items():
-        ug = ufo[name]
-        ug.clearContours()
-        if not is_empty(g.path):
-            g.path.draw(CubicPen(ug.getPen()))
+def _contours(path):
+    """Closed contours of a path: [(start point, [(point, type or None for a handle), ...])]."""
+    rec = RecordingPen()
+    path.draw(CubicPen(rec))
+    out = []
+    for op, pts in rec.value:
+        if op == "moveTo":
+            out.append((pts[0], []))
+        elif op == "lineTo":
+            out[-1][1].append((pts[0], "line"))
+        elif op == "curveTo":
+            out[-1][1].extend([(pts[0], None), (pts[1], None), (pts[2], "curve")])
+        else:
+            assert op == "closePath", op
+    return out
+
+
+def set_outlines(ufos, sets):
+    """Put the outlines of `sets` (weight -> GlyphSet, point-compatible) into the UFOs (weight -> UFO).
+    Advances, kerning and features stay as they are.
+    Not through a segment pen: that drops a contour's last point when it lands on the first, and
+    pipeline.compat leaves such zero-length ends in single masters, which would then be a point
+    short. The two are merged only where they coincide in every master."""
+    for name in next(iter(sets.values())):
+        cons = {w: _contours(sets[w][name].path) if not is_empty(sets[w][name].path) else [] for w in ufos}
+        counts = {len(c) for c in cons.values()}
+        for w, u in ufos.items():
+            u[name].clearContours()
+            pen = u[name].getPointPen()
+            for k, (start, pts) in enumerate(cons[w]):
+                merge = len(counts) == 1 and all(c[k][1] and c[k][1][-1][0] == c[k][0] for c in cons.values())
+                kind = pts[-1][1] if merge else "line"
+                pen.beginPath()
+                pen.addPoint(start, kind)
+                for pt, t in (pts[:-1] if merge else pts):
+                    pen.addPoint(pt, t)
+                pen.endPath()
 
 
 def structure(glyph):
