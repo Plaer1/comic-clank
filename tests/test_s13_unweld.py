@@ -61,3 +61,19 @@ def test_closed_slot_opens_and_acute_join_stays():
     assert unweld._open_piece(wedge, 100)[1] == 0
     plain = difference(rect(0, 0, 300, 300), rect(100, 100, 200, 200))
     assert unweld._open_piece(plain, 100)[1] == 0
+
+
+def test_results_stay_on_the_grid():
+    """After the curve refit the outlines are on the integer grid; a pass that hands over skia's own outline
+    (quadratics, fractional points, specks) must not take a glyph off it."""
+    from pipeline.geom import embolden
+    like = difference(rect(0, 0, 300, 300), rect(100, 100, 200, 200))
+    q = embolden(like, 3.3)
+    q.addPath(rect(400, 400, 403, 403))  # a speck
+    assert unweld.on_grid(like) and not unweld.on_grid(q)
+    s = unweld.snap(q, like)
+    assert unweld.on_grid(s) and topology.of_path(s) == (1, 1) and len(list(s.contours)) == 2
+    assert abs(abs(s.area) - abs(embolden(like, 3.3).area)) < 0.01 * abs(s.area)
+    assert unweld.snap(q, q) is q  # made from an outline off the grid (before the refit): left alone
+    two = _all(rect(0, 0, 300, 500), rect(100, 504, 200, 600))
+    assert unweld.on_grid(unweld.nudge(two))  # pieces step by whole units

@@ -12,8 +12,9 @@ import math
 import unicodedata
 
 from . import topology
-from .geom import Path, bounds, clean, copy, difference, embolden, intersect, is_empty, remap, thin, translate, union
+from .geom import CubicPen, Path, bounds, clean, copy, difference, embolden, intersect, is_empty, remap, thin, translate, union
 from .sans import components
+from fontTools.pens.recordingPen import RecordingPen
 from pathops import LineCap, LineJoin, PathOpsError
 
 GAP = 18                 # white left between two pieces that were welded
@@ -23,6 +24,40 @@ OVERHANG = 25            # units a mark may hang past its letter's own reach int
 DEPTHS = (2, 4, 6, 8, 11, 14, 18, 23, 30, 38, 48, 60)  # deep ones: Slab weight welds a dot half into its stem
 HAIRS = []               # glyphs dehair cleaned (last run)
 LEFT = {}                # glyph name -> (pieces, wanted): welds this pass could not open (last run)
+
+
+def _cubic(p):
+    """Drawing operations of p as the UFO gets them: quadratic segments as cubics."""
+    rec = RecordingPen()
+    p.draw(CubicPen(rec))
+    return rec.value
+
+
+def on_grid(p):
+    return all(abs(v - round(v)) < 1e-6 for _, pts in _cubic(p) for pt in pts for v in pt)
+
+
+def snap(q, like):
+    """q on the integer grid, when the outline it was made from (`like`) is on it: the passes that
+    run after the curve refit hand over skia's own outlines, and the masters must stay on the grid
+    (they left ~20 glyphs per style off it, and a speck in uniE000). Segments that round to nothing
+    and contours under DUST go. q itself when rounding would change its pieces or holes."""
+    if not on_grid(like) or on_grid(q) and all(abs(c.area) >= topology.DUST for c in q.contours):
+        return q
+    out, cur = Path(), None
+    pen = out.getPen()
+    for op, pts in _cubic(q):  # (a quadratic curve on the grid is a cubic off it: converted first, then rounded)
+        pts = tuple((round(x), round(y)) for x, y in pts)
+        if op in ("lineTo", "curveTo") and pts[-1] == cur and all(
+                abs(x - cur[0]) <= 3 and abs(y - cur[1]) <= 3 for x, y in pts):
+            continue  # ends where it starts and never leaves (as pipeline/dust.py drops at compile)
+        getattr(pen, op)(*pts)
+        cur = pts[-1] if pts else cur
+    kept = Path()
+    for c in out.contours:
+        if abs(c.area) >= topology.DUST:
+            c.draw(kept.getPen())
+    return kept if topology.of_path(kept) == topology.of_path(q) else q
 
 
 def _minus(p, parts):
@@ -97,6 +132,7 @@ def _step(parts, welds, gap, near=NEAR):
                     break
         free.discard(a)
         move[b] = got or (move[a][0] + gap * ux, move[a][1] + gap * uy)
+    move = {k: (float(math.floor(x + 0.5)), float(math.floor(y + 0.5))) for k, (x, y) in move.items()}  # whole units: a piece on the grid stays on it
     out = Path()
     for k, c in enumerate(parts):
         out.addPath(translate(c, *move.get(k, (0.0, 0.0))))
@@ -299,14 +335,15 @@ def tuck_in(gs):
         (x0, _, x1, _), (bx0, _, bx1, _) = g.bounds, b.bounds
         left = min(bx0, 0) - OVERHANG - x0                       # how far the ink is past what it may use
         right = (x1 - g.adv) - (max(bx1 - b.adv, 0) + OVERHANG)
-        left, right = max(0.0, left), max(0.0, right)
+        left, right = math.ceil(max(0.0, left)), math.ceil(max(0.0, right))  # whole units: the outline stays on the grid
         if left or right:
             new[name] = g.with_(path=translate(g.path, left), adv=g.adv + left + right)
     return gs.mapped(lambda g: new.get(g.name, g))
 
 
 def dehair(gs, r=4.0, least=0.006):
-    """Hairlines: ink thinner than 2 r (a stray loop on an arm, a sliver left by a boolean).
+    """Dust: contours under topology.DUST go, in every glyph.
+    Hairlines: ink thinner than 2 r (a stray loop on an arm, a sliver left by a boolean).
     No stroke in these fonts is that thin. A glyph that loses more than `least` of its ink to
     an opening by r has one: it gets the opened outline (corners round by r, nothing else moves)."""
     new = {}
@@ -314,7 +351,14 @@ def dehair(gs, r=4.0, least=0.006):
         if is_empty(g.path):
             continue
         try:
-            p = clean(g.path)
+            if any(abs(c.area) < topology.DUST for c in g.path.contours):
+                # specks a boolean left (control pictures carry a few; one in uniE000): no glyph has ink that small
+                kept = Path()
+                for c in g.path.contours:
+                    if abs(c.area) >= topology.DUST:
+                        c.draw(kept.getPen())
+                new[name] = kept
+            p = clean(new.get(name, g.path))
             q = clean(embolden(thin(p, r), r))
             a = abs(p.area)
             tp, tq = topology.of_path(p), topology.of_path(q)
@@ -325,7 +369,7 @@ def dehair(gs, r=4.0, least=0.006):
                 abs(u - v) <= r + 1 for u, v in zip(bounds(q), bounds(p)))
             # same pieces and holes; or one hole fewer for very little ink: a counter walled by a hairline loop
             if tp and tq and inside and least < lost < 0.15 and (tq == tp or (tq[0] == tp[0] and tq[1] == tp[1] - 1 and lost < 0.04)):
-                new[name] = q
+                new[name] = snap(q, g.path)
         except PathOpsError:
             continue
     HAIRS[:] = sorted(new)
@@ -490,7 +534,7 @@ def open_up(gs):
         except PathOpsError:
             continue
         if most and topology.of_path(out) == topology.of_path(p):
-            new[name] = out
+            new[name] = snap(out, g.path)
             OPENED[name] = most
         else:
             _FINE.add(key)
@@ -542,7 +586,7 @@ def unweld(gs):
                         break
                     q = path = r
                 if q is not None:
-                    new[name] = q
+                    new[name] = snap(q, g.path)
                 break
             if topology.of_path(g.path) in topology.also_ok().get(u, ()):
                 continue  # an upstream master draws it joined
@@ -550,7 +594,7 @@ def unweld(gs):
             if q is None:
                 LEFT[name] = (have, want)
             else:
-                new[name] = q
+                new[name] = snap(q, g.path)
             break
     return open_up(gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g))
 
