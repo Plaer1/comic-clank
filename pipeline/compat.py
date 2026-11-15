@@ -1,47 +1,44 @@
-"""Point-compatible masters: the Light, Regular and Bold outlines of one family and slant redrawn
-with one structure, so a variable font can interpolate them.
+"""Point-compatible masters: the five weights of one family and slant redrawn with one structure,
+so a variable font can interpolate them.
 
   from pipeline.compat import compatible
-  sets = compatible({"Light": gs_l, "Regular": gs_r, "Bold": gs_b})   # new GlyphSets; inputs untouched
+  sets = compatible({"Light": .., "Regular": .., "Medium": .., "SemiBold": .., "Bold": ..})  # new GlyphSets
 
-Regular is the reference and keeps its own points wherever the other masters allow. Per glyph:
+Every glyph of the result has the same contours, points and segment types in every master. Regular
+is the reference and keeps its own points wherever the other masters allow. Per glyph:
+0. every outline gets what the compile does anyway (pipeline/dust.py): points rounded, zero-length
+   segments and dust contours dropped.
 1. match the contours of each master to Regular's (same direction, place and size in the glyph box).
 2. per contour, align each master's nodes with Regular's (dynamic programming on place in the
-   contour box and travel direction, cyclic). Nodes matched in every master are the first knots.
+   contour box and travel direction, cyclic).
 3. between two knots every master must give one segment. A master whose stretch is one of its own
-   segments keeps it. Regular's other nodes become knots in every master (at the matched node, else
-   at the same share of the stretch, snapped to a node nearby). A master with extra nodes gets one
-   segment fitted through them (polish's fitter, same tolerances); where that misses, or at a
-   corner, its node becomes a knot in every master.
+   segments keeps it. Regular's nodes become knots in every master (at the matched node, else at
+   the same share of the stretch, snapped to a node nearby); a knot inside a segment cuts it
+   (exact, points rounded). A master with extra nodes gets one segment fitted through them
+   (polish's fitter at FIT x its tolerances); where that misses, or at a corner, its node becomes
+   a knot in every master. A knot with no room in a master shares its neighbour's point: a
+   zero-length curve there. NOTHING AFTER THIS STAGE MAY DROP THOSE from one master alone.
 4. a stretch that is a line in one master and a curve in another becomes a curve in all.
-5. checks per master: boundary deviation from the old outline <= MAX_DEV, same topology; per pair
-   of neighbours: the outline interpolated at wght 350, 500, 600 keeps the topology and does not
-   cross itself. A master that fails (or whose contours do not match Regular's) is dropped from
-   the alignment and REBUILT from Regular's outline: every point pushed along its normal until
-   the ink area matches the master's own, centred on the master's box. That is a fallback: the
-   master's own drawing is replaced. It is listed in REPORT, never silent.
+5. checks: per master, boundary deviation from the old outline <= MAX_DEV, topology kept, no new
+   self-crossing; per pair of neighbours, the outline halfway between (wght 350, 450, 550, 650)
+   keeps the topology and does not cross itself.
+6. a master that fails, or whose contours do not pair up with Regular's (welded or split pieces),
+   cannot share the structure. It is REMADE (rebuild=True, the default) from the nearest master
+   that kept its drawing: points pushed along their normals and the result scaled onto the
+   generated master's box, the push chosen so the ink area equals the generated master's
+   (_rebuild). The drawing of that weight is then no longer the generated one: such glyphs are
+   how = fallback in REPORT, never silent. With rebuild=False the glyph is left untouched in every
+   master and is not compatible (how = incompatible; ALTERNATES then says how it could still vary
+   through per-range alternates: runs of neighbouring masters that do share a structure).
 
-Before all that every outline gets what the compile does anyway (pipeline/dust.py): points rounded,
-zero-length segments and dust contours dropped. Afterwards a master may hold zero-length curves:
-where the others have a stretch and it has none (two knots on one grid point). They keep the
-structure equal. NOTHING AFTER THIS STAGE MAY DROP THEM from one master alone (DustFilter does).
+REPORT (filled by compatible()): name -> {how: empty | same | aligned | fallback | incompatible,
+dev: {master: units from its old outline; 9.9 = further}, why: {master: reason it could not be
+aligned}, rebuilt: {master: {from: source master, kept: share of the push kept (less when the full
+push crossed itself), area: ink area / the generated master's, topology: same as the generated
+master's}}, points: (Regular segments before, after), collapsed: {master: zero-length curves},
+dust: {master: dust contours dropped}}. STATS: counts, names, worst deviations, seconds.
 
-REPORT (filled by compatible()): name -> {how: empty | same | aligned | incompatible | fallback,
-dev: {master: units}, why: {master: reason}, rebuilt: {master: share of the area-matching offset
-kept}, points: (Regular segments before, after), collapsed: {master: zero-length curves}, dust: {master:
-dust contours dropped}}.
-
-ALTERNATES (filled by compatible()): for every incompatible glyph, how it can still vary without a
-master being bent. name -> [{masters, range, paths}], lightest first: the masters are split into runs
-of neighbours that do share a structure; `paths` gives ALL masters an outline with that run's
-structure (a master outside the run holds the outline of the run's nearest master, so the drawing
-stands still outside its run); `range` is the wght range (lo, hi) where this drawing is the one to
-show: from halfway to the run before to halfway to the run after. The build gives the glyph the
-drawing of the run with Regular and makes one alternate glyph per other run, swapped in over its
-range by designspace rules (rvrn/FeatureVariations). At every master the glyph is then exactly that
-master's drawing, it interpolates inside a run and switches halfway between two runs.
-
-Self-check on the built UFOs: `uv run python -m pipeline.compat [Family ...] [--italic] [--rebuild] [--sheet out.svg]`.
+Self-check on the built UFOs: `uv run python -m pipeline.compat [Family ...] [--italic] [--no-rebuild] [--sheet out.svg]`.
 """
 import bisect
 import math
@@ -451,8 +448,18 @@ def signature(p):
 
 # ---------- fallback: a master rebuilt from the reference ----------
 
+def _meet(a, da, b, db):
+    """Where the line through a along da meets the line through b along db (None: parallel)."""
+    den = P._cross(da, db)
+    if abs(den) < 0.05 * abs(da) * abs(db):
+        return None
+    return a + da * (P._cross(b - a, db) / den)
+
+
 def _offset(cons, d):
-    """Every point pushed d along its normal (handles go with their node). Same structure, integer points."""
+    """Every contour's outline pushed d to the right of travel, structure kept, points not rounded.
+    Nodes move along their normal (mitred at corners); a curve's control polygon is offset leg by leg
+    (Tiller-Hanson), so handles shorten on the inside of a bend and lengthen on the outside."""
     out = []
     for segs in cons:
         n, v = len(segs), []
@@ -461,30 +468,75 @@ def _offset(cons, d):
             b = (_dir_out(segs[i]) or _dir_out(segs[(i + 1) % n])) * -1j
             den = 1 + P._dot(a, b)
             v.append((a + b) / den if den > 0.5 else 2 * P._unit(a + b) if abs(a + b) > 1e-6 else a)
-        out.append([tuple(_round(z + d * (v[i] if k < len(s) / 2 else v[(i + 1) % n])) for k, z in enumerate(s))
-                    for i, s in enumerate(segs)])
+        new = []
+        for i, s in enumerate(segs):
+            A, B = s[0] + d * v[i], s[-1] + d * v[(i + 1) % n]
+            if len(s) == 2:
+                new.append((A, B))
+                continue
+            t0, t1, m = P._unit(s[1] - s[0]), P._unit(s[3] - s[2]), s[2] - s[1]
+            simple = (A, s[1] + d * v[i], s[2] + d * v[(i + 1) % n], B)  # handles carried by their nodes
+            if not t0 or not t1:
+                new.append(simple)
+                continue
+            if abs(m) > 1e-6:
+                mid = s[1] + d * P._unit(m) * -1j
+                c1, c2 = _meet(A, t0, mid, m) or mid, _meet(B, t1, mid, m) or mid + m
+            else:
+                c1 = c2 = _meet(A, t0, B, t1) or s[1] + d * (v[i] + v[(i + 1) % n]) / 2
+            if P._dot(c1 - A, t0) <= 0:   # the handle would turn round: no handle
+                c1 = A
+            if P._dot(B - c2, t1) <= 0:
+                c2 = B
+            wild = abs(c1 - A) > 3 * abs(s[1] - s[0]) + abs(d) or abs(B - c2) > 3 * abs(s[3] - s[2]) + abs(d)
+            new.append(simple if wild else (A, c1, c2, B))
+        out.append(new)
     return out
 
 
-def _rebuild(ref, target, topo):
-    """The reference's contours offset until their ink area matches target's, centred on target's box.
-    -> (contours, share of that offset kept: less when the full offset crosses itself or changes topology)."""
-    if not ref:
-        return [], 0.0
-    area = lambda d: abs(P._build(_offset(ref, d)).area)  # noqa: E731
-    sign = 1 if area(1) > area(0) else -1
-    lo, hi = -40.0, 40.0
-    for _ in range(12):
-        mid = (lo + hi) / 2
-        lo, hi = (mid, hi) if area(sign * mid) < abs(target.area) else (lo, mid)
+def _rebuild(src, target, topo, near):
+    """A master that cannot share the structure, remade from a master that does (src, its contours):
+    every point pushed along its normal, then the result scaled onto target's box, with the push chosen
+    so the ink area equals target's. Same box and same ink as the generated weight: the strokes come out
+    as thick as offsetting allows. near: contours of the neighbouring masters already settled; the
+    outline halfway to each must be sound.
+    -> (contours, share of the push kept: less when the full push crosses itself or changes topology)."""
+    if not src or abs(target.area) < 1:
+        return [[tuple(s) for s in c] for c in src], 0.0
     tb = bounds(target)
-    for f in (1.0, 0.75, 0.5, 0.25, 0.0):
-        cons = _offset(ref, sign * (lo + hi) / 2 * f)
+    grow = 1 if abs(P._build(_offset(src, 1)).area) > abs(P._build(src).area) else -1
+
+    def make(d):
+        cons = _offset(src, grow * d)
         b = bounds(P._build(cons))
-        dx = round((tb[0] + tb[2] - b[0] - b[2]) / 2) if abs(target.area) > 0 else 0
-        cons = [[tuple(z + dx for z in s) for s in c] for c in cons]
-        if f == 0 or (topo is not None and _sane(ref, cons, (0.5, 1.0), topo)):
-            return cons, f
+        kx, ky = (tb[2] - tb[0]) / max(b[2] - b[0], 1.0), (tb[3] - tb[1]) / max(b[3] - b[1], 1.0)
+        if not (0.8 <= kx <= 1.25 and 0.8 <= ky <= 1.25):  # not the same drawing any more: centre it, no scaling
+            kx = ky = 1.0
+        ox, oy = (tb[0] + tb[2]) / 2 - kx * (b[0] + b[2]) / 2, (tb[1] + tb[3]) / 2 - ky * (b[1] + b[3]) / 2
+        return [[tuple(_round(complex(z.real * kx + ox, z.imag * ky + oy)) for z in s) for s in c] for c in cons]
+    # walk from no push towards the wanted ink, a unit at a time (far pushes turn contours inside out and
+    # the area stops following), then settle inside the unit where the area crosses
+    area, want = lambda d: abs(P._build(make(d)).area), abs(target.area)  # noqa: E731
+    step = 1.0 if area(0.0) < want else -1.0
+    lo = 0.0
+    while abs(lo) < 60 and (area(lo + step) < want) == (step > 0):
+        lo += step
+    hi = lo + step
+    for _ in range(5):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if (area(mid) < want) == (step > 0) else (lo, mid)
+    push = (lo + hi) / 2
+
+    def good(f):
+        cons = make(push * f)
+        return _sound(P._build(cons), topo) and all(_sane(n, cons, (0.5,), topo) for n in near)
+    if good(1.0):
+        return make(push), 1.0
+    lo, hi = 0.0, 1.0  # the largest share of the push that stays sound
+    for _ in range(6):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if good(mid) else (lo, mid)
+    return make(push * lo), round(lo, 3)
 
 
 # ---------- one glyph ----------
@@ -507,10 +559,10 @@ def undusted(cons):
     return [c for c in cons if abs(P._build([c]).area) >= topology.DUST]
 
 
-def compatible_paths(paths, rebuild=False):
+def compatible_paths(paths, rebuild=True):
     """{master: Path} -> ({master: Path}, report). Regular must be among the masters.
-    A glyph with a master that cannot be aligned comes back untouched (how = incompatible), or with
-    rebuild=True that master is redrawn from Regular (how = fallback).
+    A master that cannot be aligned is remade from the nearest one that can (how = fallback); with
+    rebuild=False the glyph comes back untouched (how = incompatible).
     An incompatible glyph's report also has groups (runs of neighbouring masters that do share a
     structure) and alternates: per group {masters, range, paths}; see ALTERNATES."""
     out, rep = _run(paths, rebuild, REF)
@@ -598,9 +650,17 @@ def _run(paths, rebuild, ref):
     if why and not rebuild:
         rep.update(how="incompatible", dev={}, points=rep["points"][:1] * 2)
         return dict(paths), rep
-    for w in names[1:]:
-        if w not in res:
-            res[w], rep["rebuilt"][w] = _rebuild(res[ref], paths[w], topo)
+    # remade from the nearest master that kept its drawing, the ones next to those first
+    ws, far = sorted(names, key=C.WEIGHTS.get), lambda w, m: abs(C.WEIGHTS[w] - C.WEIGHTS[m])  # noqa: E731
+    kept = list(res)
+    for w in sorted((w for w in names if w not in res), key=lambda w: min(far(w, m) for m in kept)):
+        src = min(kept, key=lambda m: far(w, m))
+        k = ws.index(w)
+        near = [res[m] for m in ws[max(k - 1, 0):k + 2] if m in res]
+        res[w], share = _rebuild(res[src], old[w], topo, near)
+        new = P._build(res[w])
+        rep["rebuilt"][w] = {"from": src, "kept": share, "area": round(abs(new.area) / max(abs(old[w].area), 1.0), 4),
+                             "topology": topology.of_path(new) == topology.of_path(old[w])}
     out = {w: P._build(res[w]) for w in names}
     for w in rep["rebuilt"]:
         rep["dev"][w] = P.deviation(out[w], old[w]) if res[w] and segs[w] else 99.0
@@ -630,13 +690,13 @@ def _job(args):
     return out
 
 
-def compatible(sets, jobs=None, rebuild=False):
+def compatible(sets, jobs=None, rebuild=True):
     """{"Light": GlyphSet, "Regular": ..., "Medium": ..., "SemiBold": ..., "Bold": ...} -> the same with
-    point-compatible outlines. Advances and everything else are untouched. REPORT and STATS describe the run.
-    A glyph that cannot be aligned within tolerance keeps every master's own outline and is NOT compatible:
-    REPORT[name]["how"] == "incompatible" (names in STATS["incompatible_names"]). rebuild=True makes those
-    compatible too, by redrawing the odd masters from Regular (visibly different: see _rebuild).
-    jobs: worker processes."""
+    point-compatible outlines: every glyph, asserted. Advances and everything else are untouched. REPORT and
+    STATS describe the run. A master whose drawing cannot share the structure is remade from its nearest
+    neighbour that can (REPORT[name]["how"] == "fallback", names in STATS["fallback_names"]; see _rebuild).
+    rebuild=False leaves such a glyph untouched in every master and NOT compatible (how = "incompatible",
+    ALTERNATES filled). jobs: worker processes."""
     t = time.time()
     assert REF in sets and all(set(gs) == set(sets[REF]) for gs in sets.values()), "masters need the same glyphs"
     work = []
@@ -731,7 +791,7 @@ def sheet_svg(sets, names, steps=(300, 350, 400, 450, 500, 550, 600, 650, 700), 
 
 
 def _main(argv):
-    italic, rebuild = "--italic" in argv, "--rebuild" in argv
+    italic, rebuild = "--italic" in argv, "--no-rebuild" not in argv
     sheet = argv[argv.index("--sheet") + 1] if "--sheet" in argv else None
     fams = [a for a in argv if a in C.FAMILIES] or ["Sans"]
     for fam in fams:

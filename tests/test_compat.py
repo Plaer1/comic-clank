@@ -69,11 +69,11 @@ def test_second_run_changes_nothing(done):
         assert all(P.segments(again[w][ch].path) == P.segments(out[w][ch].path) for w in WEIGHTS)
 
 
-def test_odd_master_is_listed_not_bent(masters):
+def test_odd_master_is_remade_or_listed(masters):
     # Bold gets an extra piece: no common structure exists
     odd = {w: masters[w]["o"].path for w in WEIGHTS}
     odd["Bold"] = union(odd["Bold"], rect(900, 0, 950, 50))
-    out, rep = K.compatible_paths(odd)
+    out, rep = K.compatible_paths(odd, rebuild=False)
     assert rep["how"] == "incompatible" and "Bold" in rep["why"]
     assert all(out[w] is odd[w] for w in WEIGHTS)
     # Light and Regular still share a structure; Bold stands alone. Every drawing covers all masters.
@@ -85,7 +85,8 @@ def test_odd_master_is_listed_not_bent(masters):
         for w in alt["masters"]:
             assert P.deviation(alt["paths"][w], odd[w]) <= K.MAX_DEV
     assert first["paths"]["Bold"] is first["paths"]["Regular"] and second["paths"]["Light"] is odd["Bold"]
-    out, rep = K.compatible_paths(odd, rebuild=True)
-    assert rep["how"] == "fallback" and list(rep["rebuilt"]) == ["Bold"]
+    out, rep = K.compatible_paths(odd)  # the default: Bold is remade from Regular, same box and ink as its own
+    assert rep["how"] == "fallback" and list(rep["rebuilt"]) == ["Bold"] and rep["rebuilt"]["Bold"]["from"] == "Regular"
+    assert rep["rebuilt"]["Bold"]["kept"] == 1.0 and abs(rep["rebuilt"]["Bold"]["area"] - 1) < 0.03
     assert K.signature(out["Bold"]) == K.signature(out["Regular"]) == K.signature(out["Light"])
     assert P.segments(out["Regular"]) != [] and P.deviation(out["Light"], odd["Light"]) <= K.MAX_DEV
