@@ -200,7 +200,8 @@ def _source_anchors(g, src, tan):
     # compose's source bbox is inside out for a flipped composite (uni030F), which maps its
     # anchors far off the glyph: drop those, the caller falls back to geometry
     x0, _, x1, _ = bounds(g.path)
-    return {k: p for k, p in a.items() if x0 - (x1 - x0) <= p[0] <= x1 + (x1 - x0)}
+    w = 1.5 * (x1 - x0)  # one width dropped the caron anchor of a slanted heavy l (Dyslexic Italic l.cv07)
+    return {k: p for k, p in a.items() if x0 - w <= p[0] <= x1 + w}
 
 
 def mark_features(gs, mono, italic, drawn=None):
