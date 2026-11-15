@@ -13,7 +13,7 @@ from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.areaPen import AreaPen
 from fontTools.ttLib import TTFont
 
-from pipeline import assemble, config as C
+from pipeline import config as C
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = Path(os.environ.get("CC_BUILD_DIR", ROOT / "build"))
@@ -151,9 +151,10 @@ def test_static_equals_its_master(path):
 @pytest.mark.parametrize("path", VARS, ids=ids)
 def test_variable_is_its_masters_at_their_weights(path):
     """At 300, 400, 500, 600 and 700 the variable font draws what that weight's master draws (a unit of
-    rounding in the deltas), with the glyph swaps of the weight applied (assemble.add_alternates)."""
+    rounding in the deltas). No glyph is switched along the axis."""
     fam, _, italic = _style(path)
     f = TTFont(path)
+    assert not getattr(f["GSUB"].table, "FeatureVariations", None), "glyphs switch along the axis"
     for weight, value in C.WEIGHTS.items():
         ufo = BUILD / "masters" / f"{C.file_stem(fam, weight, italic)}.ufo"
         if not ufo.exists():
@@ -161,8 +162,7 @@ def test_variable_is_its_masters_at_their_weights(path):
         master, glyphs = ufoLib2.Font.open(ufo), f.getGlyphSet(location={"wght": value})
         off = []
         for n in master.keys():
-            alt = assemble.alt_name(n, weight)
-            g = glyphs[alt if alt in glyphs else n]
+            g = glyphs[n]
             if abs(master[n].width - g.width) > 1 or _differs(_shape(master[n]), _shape(g, glyphs), 2):
                 off.append(n)
         assert not off, f"wght {value}: {len(off)} glyphs differ from the master, e.g. {off[:10]}"

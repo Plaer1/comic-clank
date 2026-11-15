@@ -93,18 +93,27 @@ def stand_in(sets):
     for w, gs in sets.items():
         out[w] = gs.mapped(lambda g: g if all(ops(s[g.name]) == ops(ref[g.name]) for s in sets.values())
                            else g.with_(path=ref[g.name].path))
-    return out, []
+    return out
+
+
+def stop(message):
+    """A failure that a second try would repeat: run() does not retry exit code 3."""
+    print(message, file=sys.stderr, flush=True)
+    sys.exit(3)
 
 
 def compatible(sets, jobs):
-    """-> (point-compatible glyph sets, names of the glyphs that could not be made compatible)."""
     try:
         from pipeline import compat
     except ImportError:
-        sys.exit("pipeline/compat.py is missing: the masters cannot be made point-compatible, so no variable font. "
+        stop("pipeline/compat.py is missing: the masters cannot be made point-compatible, so no variable font. "
                  "To test the rest of the build pass --stand-in (glyphs that differ between masters stay Regular).")
-    out = compat.compatible(sets, jobs=jobs)
-    return out, [n for n in out["Regular"].order if compat.REPORT[n]["how"] == "incompatible"]
+    # rebuild: a glyph whose masters cannot share one structure is remade from Regular's drawing in the
+    # masters that differ (owner's decision), so every glyph can vary. compat.REPORT says which ("fallback").
+    out = compat.compatible(sets, jobs=jobs, rebuild=True)
+    rebuilt = [n for n, r in compat.REPORT.items() if r["how"] == "fallback"]
+    print(f"compat: {len(rebuilt)} glyphs remade from Regular in some master: {' '.join(rebuilt)}", flush=True)
+    return out
 
 
 def build_fonts(fam, italic, a):
@@ -116,7 +125,7 @@ def build_fonts(fam, italic, a):
         return vstem
     ufos = {w: ufoLib2.Font.open(UFO_DIR / f"{C.file_stem(fam, w, italic)}.ufo") for w in C.WEIGHTS}
     sets = {w: assemble.glyph_set(u) for w, u in ufos.items()}
-    sets, odd = stand_in(sets) if a.stand_in else compatible(sets, a.jobs)
+    sets = stand_in(sets) if a.stand_in else compatible(sets, a.jobs)
     paths = {}
     for w, u in ufos.items():
         assemble.set_outlines(u, sets[w])
@@ -125,18 +134,13 @@ def build_fonts(fam, italic, a):
         u.info.openTypeOS2WinAscent = max(x.info.openTypeOS2WinAscent for x in ufos.values())
         u.info.openTypeOS2WinDescent = max(x.info.openTypeOS2WinDescent for x in ufos.values())
         paths[w] = MASTER_DIR / f"{C.file_stem(fam, w, italic)}.ufo"
-    for w, u in ufos.items():
-        u.save(paths[w], overwrite=True)  # the static fonts' sources: every glyph as its master drew it
-    assemble.add_alternates(ufos, odd)
     bad = assemble.incompatible(ufos)
     if bad:
-        sys.exit(f"{vstem}: {len(bad)} glyphs are not point-compatible across the masters, e.g. {bad[:10]}")
-    vpaths = {w: MASTER_DIR / "variable" / p.name for w, p in paths.items()}
+        stop(f"{vstem}: {len(bad)} glyphs are not point-compatible across the masters, so no variable font: {' '.join(bad)}")
     for w, u in ufos.items():
-        u.save(vpaths[w], overwrite=True)
-    print(f"{vstem}: {len(odd)} glyphs switch between drawings (not compatible): {' '.join(odd)}", flush=True)
+        u.save(paths[w], overwrite=True)  # one set of masters for the variable font and the static fonts
     ds = MASTER_DIR / f"{vstem.replace('[wght]', '')}.designspace"
-    assemble.designspace(fam, italic, vpaths, odd).write(ds)
+    assemble.designspace(fam, italic, paths).write(ds)
     # The masters' features differ (mark anchors are written as numbers), so ufo2ft compiles
     # each master and varLib merges GPOS: kerning and mark positions then vary with the weight.
     out.mkdir(parents=True, exist_ok=True)
@@ -164,7 +168,7 @@ def run(jobs, n):
     """jobs: [(label, command)]. One process each, at most n at a time. skia now and then takes a
     process down with a segmentation fault: only that job is lost, and it is run again, keeping
     what it had finished. Three tries, then the run fails."""
-    todo = list(jobs)
+    todo, fatal = list(jobs), []
     for attempt in range(3):
         running, failed, queue = [], [], list(todo)
         while queue or running:
@@ -178,10 +182,14 @@ def run(jobs, n):
                     running.remove((job, proc))
                     if code:
                         print(f"{job[0]} exited {code} (try {attempt + 1})", flush=True)
-                        failed.append(job)
+                        (fatal if code == 3 else failed).append(job)
         todo = failed
         if not todo:
-            return
+            break
+    if fatal:
+        sys.exit(f"failed, not retried: {[label for label, _ in fatal]}")
+    if not todo:
+        return
     sys.exit(f"failed three times: {[label for label, _ in todo]}")
 
 
@@ -205,12 +213,15 @@ def main():
     slants = [it for it in (False, True) if not (a.upright and it) and not (a.italic and not it)]
     for d in (UFO_DIR, MASTER_DIR):
         d.mkdir(parents=True, exist_ok=True)
-    if a.child == "masters":  # one weight and slant, every family asked for, in this process
-        print("built", *build_masters(fams, a.weight[0], slants[0], a.resume, a.since), flush=True)
-        return
-    if a.child == "fonts":  # one family and slant
-        print("built", build_fonts(fams[0], slants[0], a), flush=True)
-        return
+    if a.child:
+        if a.child == "masters":  # one weight and slant, every family asked for, in this process
+            print("built", *build_masters(fams, a.weight[0], slants[0], a.resume, a.since), flush=True)
+        else:  # fonts: one family and slant
+            print("built", build_fonts(fams[0], slants[0], a), flush=True)
+        sys.stderr.flush()
+        # Everything is saved. Leave without the interpreter's teardown: its garbage collection has
+        # crashed a finished style (segmentation fault at exit), which cost a whole retry.
+        os._exit(0)
     since = a.since or time.time()
     base = [sys.executable, __file__, "--since", str(since),
             *(x for x, on in (("--resume", a.resume), ("--variable-only", a.variable_only), ("--stand-in", a.stand_in), ("-v", a.verbose)) if on)]

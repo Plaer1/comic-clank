@@ -4,7 +4,8 @@ import math
 import ufoLib2
 from fontTools.designspaceLib import DesignSpaceDocument
 from fontTools.otlLib.builder import buildStatTable
-from fontTools.pens.recordingPen import RecordingPen
+from fontTools.ttLib import newTable
+from fontTools.ttLib.tables.ttProgram import Program
 
 from . import config as C
 from .geom import CubicPen, Path, bounds, is_empty
@@ -109,44 +110,9 @@ def incompatible(ufos) -> list:
     return [n for n in first.glyphOrder if any(structure(u[n]) != structure(first[n]) for u in rest)]
 
 
-def alt_name(name: str, weight: str) -> str:
-    """The alternate that holds `weight`'s own drawing of a glyph the masters draw too differently."""
-    return name if weight == "Regular" else f"{name}.wght{C.WEIGHTS[weight]}"
-
-
-def add_alternates(ufos, odd):
-    """odd: glyphs that cannot be made point-compatible (pipeline.compat lists them; no master may be bent).
-    In the variable font such a glyph keeps Regular's outline, and gets one alternate per other weight
-    with that master's outline, which the designspace rules swap in around that weight: at every
-    master the glyph is as the master drew it, and it jumps halfway between two. Advances still follow
-    the masters, and the alternates kern as the glyph does. Changes the UFOs in place.
-    shortcut: an alternate has no mark anchors (they are written in the features, by glyph name);
-    copy the base's rules to it if a letter ever lands in `odd`."""
-    for n in odd:
-        own = {}
-        for w, u in ufos.items():
-            own[w] = RecordingPen()
-            u[n].draw(own[w])
-        for u in ufos.values():
-            for w in ufos:
-                alt = alt_name(n, w)
-                g = u[n] if w == "Regular" else u.newGlyph(alt)
-                g.clearContours()
-                g.width = u[n].width
-                own[w].replay(g.getPen())
-                if alt != n:
-                    for members in u.groups.values():
-                        if n in members:
-                            members.append(alt)
-                    for (left, right), v in list(u.kerning.items()):
-                        if n in (left, right):
-                            u.kerning[(alt if left == n else left, alt if right == n else right)] = v
-            u.glyphOrder = [*u.glyphOrder, *(alt_name(n, w) for w in ufos if w != "Regular")]
-
-
-def designspace(family: str, italic: bool, paths: dict, odd=()) -> DesignSpaceDocument:
+def designspace(family: str, italic: bool, paths: dict) -> DesignSpaceDocument:
     """paths: weight name -> master UFO path. Weight axis 300-700, default 400 (Regular).
-    Every weight is a master and a named instance. odd: glyphs with alternates (add_alternates)."""
+    Every weight is a master and a named instance."""
     fam = C.FAMILIES[family]["name"]
     doc = DesignSpaceDocument()
     doc.addAxisDescriptor(name="Weight", tag="wght", minimum=min(C.WEIGHTS.values()), default=C.WEIGHTS["Regular"],
@@ -155,13 +121,6 @@ def designspace(family: str, italic: bool, paths: dict, odd=()) -> DesignSpaceDo
         doc.addSourceDescriptor(path=str(paths[w]), familyName=fam, styleName=C.style_name(w, italic), location={"Weight": v})
         doc.addInstanceDescriptor(familyName=fam, styleName=C.style_name(w, italic),
                                   postScriptFontName=C.file_stem(family, w, italic), location={"Weight": v})
-    doc.rulesProcessingLast = True  # 'rclt': after the ligatures, so a ligature's glyph is swapped too
-    at = list(C.WEIGHTS.values())
-    for k, w in enumerate(C.WEIGHTS):
-        if odd and w != "Regular":  # from halfway to the lighter neighbour to halfway to the heavier one
-            lo, hi = (at[max(k - 1, 0)] + at[k]) / 2, (at[k] + at[min(k + 1, len(at) - 1)]) / 2
-            doc.addRuleDescriptor(name=f"wght{at[k]}", conditionSets=[[dict(name="Weight", minimum=lo, maximum=hi)]],
-                                  subs=[(n, alt_name(n, w)) for n in odd])
     return doc
 
 
@@ -176,5 +135,14 @@ def finish_variable(font, family: str, italic: bool):
     wght = [dict(value=v, name=w, **(dict(flags=0x2, linkedValue=C.WEIGHTS["Bold"]) if w == "Regular" else {}))
             for w, v in C.WEIGHTS.items()]
     ital = [dict(value=1, name="Italic")] if italic else [dict(value=0, name="Roman", flags=0x2, linkedValue=1)]
-    buildStatTable(font, [dict(tag="wght", name="Weight", values=wght), dict(tag="ital", name="Italic", values=ital)])
+    buildStatTable(font, [dict(tag="wght", name="Weight", values=wght), dict(tag="ital", name="Italic", values=ital)],
+                   macNames=False)
+    # Unhinted TrueType: say so, the way checkers and rasterizers expect (smart dropout control on,
+    # grey-scale and symmetric smoothing at every size).
+    font["prep"] = newTable("prep")
+    font["prep"].program = Program()
+    font["prep"].program.fromAssembly(["PUSHW[]", "511", "SCANCTRL[]", "PUSHB[]", "4", "SCANTYPE[]"])
+    font["gasp"] = newTable("gasp")
+    font["gasp"].gaspRange = {0xFFFF: 15}
+    font["head"].flags |= 1 << 3
     _name(font, 25, C.FAMILIES[family]["name"].replace(" ", "") + ("Italic" if italic else ""))
