@@ -335,9 +335,10 @@ def tuck_in(gs):
         (x0, _, x1, _), (bx0, _, bx1, _) = g.bounds, b.bounds
         left = min(bx0, 0) - OVERHANG - x0                       # how far the ink is past what it may use
         right = (x1 - g.adv) - (max(bx1 - b.adv, 0) + OVERHANG)
-        left, right = math.ceil(max(0.0, left)), math.ceil(max(0.0, right))  # whole units: the outline stays on the grid
+        left, right = max(0.0, left), max(0.0, right)
         if left or right:
-            new[name] = g.with_(path=translate(g.path, left), adv=g.adv + left + right)
+            # the outline moves by whole units (it stays on the grid); the advance is what it always was
+            new[name] = g.with_(path=translate(g.path, math.floor(left + 0.5)), adv=g.adv + left + right)
     return gs.mapped(lambda g: new.get(g.name, g))
 
 
