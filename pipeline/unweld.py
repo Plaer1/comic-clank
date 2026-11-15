@@ -414,9 +414,7 @@ def unbubble(gs, most=6000.0):
 
 TIGHT = 4.0              # white narrower than 2 * TIGHT inside one piece is a closed gap: it fills at text sizes
 TIGHT_FLOOR = 150.0      # units^2 of such white a piece may keep: the tip of every acute join has some (Regular M: 110)
-LIGHTER = (2, 4, 6)      # stroke weight a clogged piece may give up per side, at most 0.11 of the stem
-OPENED = {}              # glyph name -> units thinned per side (last run)
-_FINE = set()            # fingerprints of pieces already measured and left alone
+LIGHTER = (2, 4, 6)      # stroke weight a mark drawn here may give up per side (settle), at most 0.11 of the stem
 
 
 def tight(p, r=TIGHT, floor=TIGHT_FLOOR):
@@ -456,10 +454,10 @@ def lighter(c, d, sharp=False):
 
 
 def _open_piece(c, stem, floor=TIGHT_FLOOR):
-    """(piece, units thinned). A piece whose closed gaps open when its strokes get lighter is drawn
-    that much lighter, by the least that opens them (Dyslexic Mono Bold Ж: the arms closed on the
-    stem). White that stays whatever the weight is the tip of a join, not a closed gap: such a
-    piece is left alone, and so is every piece without closed gaps."""
+    """(piece, units thinned), for the marks this pipeline draws itself (settle). A piece whose closed
+    gaps open when its strokes get lighter is drawn that much lighter, by the least that opens them.
+    White that stays whatever the weight is the tip of a join, not a closed gap: such a piece is left
+    alone. Not run on letters: the owner's weights stay as they are (the audit lists their slits)."""
     s0 = tight(c, floor=floor)
     if s0 is None or s0 < floor:
         return c, 0
@@ -503,42 +501,6 @@ def settle(p, stem, floor=TIGHT_FLOOR):
         return out if topology.of_path(out) == t else p
     except PathOpsError:
         return p
-
-
-def open_up(gs):
-    """Defects only: weight in little room closes white to a hairline (under 2 * TIGHT units), which
-    fills in print and at text sizes. A piece of a letter, figure, mark or punctuation sign with such
-    closed gaps gets lighter strokes until they are open. Nothing else is touched."""
-    stem_run = None
-    if "l" in gs and not is_empty(gs["l"].path):
-        from .proportional import runs
-        r = runs(gs["l"].path, [300])[0]
-        stem_run = r[0][1] - r[0][0] if r else None
-    stem = min(max(stem_run or 77.0, 40.0), 200.0)
-    OPENED.clear()
-    new = {}
-    for name, g in gs.items():
-        if not g.unicodes or is_empty(g.path) or any(a <= g.unicodes[0] <= b for a, b in topology.EXEMPT) \
-                or unicodedata.category(chr(g.unicodes[0]))[0] not in "LNMP":
-            continue
-        try:
-            p = clean(g.path)
-            key = (round(p.area, 2), tuple(round(v, 2) for v in bounds(p)), sum(len(c.points) for c in p.contours))
-            if key in _FINE:
-                continue
-            out, most = Path(), 0
-            for c in components(p):
-                q, d = _open_piece(c, stem) if abs(c.area) >= topology.DUST else (c, 0)
-                out.addPath(q)
-                most = max(most, d)
-        except PathOpsError:
-            continue
-        if most and topology.of_path(out) == topology.of_path(p):
-            new[name] = snap(out, g.path)
-            OPENED[name] = most
-        else:
-            _FINE.add(key)
-    return gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g)
 
 
 def wanted(gs, by, u, pieces):
@@ -596,7 +558,7 @@ def unweld(gs):
             else:
                 new[name] = snap(q, g.path)
             break
-    return open_up(gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g))
+    return gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g)
 
 
 if __name__ == "__main__":  # self-check: two blocks joined by a neck come apart, a hole survives
