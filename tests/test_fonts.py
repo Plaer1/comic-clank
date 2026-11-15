@@ -13,7 +13,7 @@ from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.areaPen import AreaPen
 from fontTools.ttLib import TTFont
 
-from pipeline import config as C
+from pipeline import assemble, config as C
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = Path(os.environ.get("CC_BUILD_DIR", ROOT / "build"))
@@ -80,7 +80,8 @@ def test_names(path):
             assert not [bad for bad in UPSTREAM_NAMES if bad in str(r)], (r.nameID, str(r))
     family = C.FAMILIES[fam]["name"]
     linked = weight in (None, "Regular", "Bold")  # None: a variable font
-    assert name.getDebugName(1) == (family if linked else f"{family} {C.style_name(weight, False)}")
+    assert name.getDebugName(1) == (family if linked else assemble.legacy_family(family, weight))
+    assert len(name.getDebugName(1)) <= 31
     assert (name.getDebugName(16) or name.getDebugName(1)) == family  # one family in the font menu, for every weight
     assert name.getDebugName(5) == "Version %d.%03d" % C.VERSION
     assert name.getDebugName(6) == C.file_stem(fam, weight or "Regular", italic)

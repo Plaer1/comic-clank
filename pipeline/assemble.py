@@ -13,12 +13,20 @@ from .geom import CubicPen, Path, bounds, is_empty
 from .glyphs import G, GlyphSet
 
 
+def legacy_family(fam, weight):
+    """nameID 1. Over 31 characters Word on Windows falls back on accented letters: the weight is abbreviated."""
+    if weight in ("Regular", "Bold"):
+        return fam
+    full = f"{fam} {weight}"
+    return full if len(full) <= 31 else fam + " " + {"Medium": "Med", "SemiBold": "Semi"}[weight]  # a prefix of the weight: the full name must begin with nameID 1
+
+
 def names(i, fam, weight, italic):
     """Standard naming: nameID 1/2 hold the four-style group ("<family> Light" + Regular/Italic for the
     weights outside Regular and Bold), nameID 16/17 the whole family and the style (ufo2ft writes those)."""
     linked = weight in ("Regular", "Bold")
     i.familyName, i.styleName = fam, C.style_name(weight, italic)
-    i.styleMapFamilyName = fam if linked else f"{fam} {C.style_name(weight, False)}"
+    i.styleMapFamilyName = legacy_family(fam, weight)
     i.styleMapStyleName = (("bold " if weight == "Bold" else "") + ("italic" if italic else "")).strip() or "regular"
     i.openTypeNameRecords = []
 
