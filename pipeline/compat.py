@@ -31,6 +31,16 @@ dev: {master: units}, why: {master: reason}, rebuilt: {master: share of the area
 kept}, points: (Regular segments before, after), collapsed: {master: zero-length curves}, dust: {master:
 dust contours dropped}}.
 
+ALTERNATES (filled by compatible()): for every incompatible glyph, how it can still vary without a
+master being bent. name -> [{masters, range, paths}], lightest first: the masters are split into runs
+of neighbours that do share a structure; `paths` gives ALL masters an outline with that run's
+structure (a master outside the run holds the outline of the run's nearest master, so the drawing
+stands still outside its run); `range` is the wght range (lo, hi) where this drawing is the one to
+show: from halfway to the run before to halfway to the run after. The build gives the glyph the
+drawing of the run with Regular and makes one alternate glyph per other run, swapped in over its
+range by designspace rules (rvrn/FeatureVariations). At every master the glyph is then exactly that
+master's drawing, it interpolates inside a run and switches halfway between two runs.
+
 Self-check on the built UFOs: `uv run python -m pipeline.compat [Family ...] [--italic] [--rebuild] [--sheet out.svg]`.
 """
 import bisect
@@ -63,6 +73,7 @@ EPS = 0.05
 FIT = float(os.environ.get('COMPAT_FIT', 0.5))  # polish's fit tolerances times this, where a master's extra nodes are fitted over
 PART = 0.5                      # a cut segment's tidy handles may move it this far; else its points are just rounded
 REPORT = {}
+ALTERNATES = {}
 STATS = {}
 
 
@@ -499,8 +510,33 @@ def undusted(cons):
 def compatible_paths(paths, rebuild=False):
     """{master: Path} -> ({master: Path}, report). Regular must be among the masters.
     A glyph with a master that cannot be aligned comes back untouched (how = incompatible), or with
-    rebuild=True that master is redrawn from Regular (how = fallback)."""
-    names = [REF] + [w for w in paths if w != REF]
+    rebuild=True that master is redrawn from Regular (how = fallback).
+    An incompatible glyph's report also has groups (runs of neighbouring masters that do share a
+    structure) and alternates: per group {masters, range, paths}; see ALTERNATES."""
+    out, rep = _run(paths, rebuild, REF)
+    if rep["how"] != "incompatible":
+        return out, rep
+    near = lambda w, run: min(run, key=lambda m: abs(C.WEIGHTS[m] - C.WEIGHTS[w]))  # noqa: E731
+    ws = sorted(paths, key=C.WEIGHTS.get)
+    groups = [([ws[0]], {ws[0]: paths[ws[0]]})]
+    for w in ws[1:]:
+        run = groups[-1][0] + [w]
+        got, r = _run({m: paths[m] for m in run}, False, near(REF, run))
+        if r["how"] != "incompatible":
+            groups[-1] = (run, got)
+        else:
+            groups.append(([w], {w: paths[w]}))
+    rep["groups"], rep["alternates"] = [run for run, _ in groups], []
+    for k, (run, got) in enumerate(groups):
+        # the axis range the group's drawing is shown in: halfway to the neighbouring groups
+        lo = (C.WEIGHTS[groups[k - 1][0][-1]] + C.WEIGHTS[run[0]]) / 2 if k else C.WEIGHTS[run[0]]
+        hi = (C.WEIGHTS[run[-1]] + C.WEIGHTS[groups[k + 1][0][0]]) / 2 if k + 1 < len(groups) else C.WEIGHTS[run[-1]]
+        rep["alternates"].append(dict(masters=run, range=(lo, hi), paths={w: got[near(w, run)] for w in ws}))
+    return out, rep
+
+
+def _run(paths, rebuild, ref):
+    names = [ref] + [w for w in paths if w != ref]
     rep = {"how": "empty", "dev": {}, "rebuilt": {}, "why": {}, "points": (0, 0)}
     raw = {w: P.segments(paths[w]) for w in names}
     segs = {w: _tidy(raw[w]) for w in names}
@@ -510,22 +546,22 @@ def compatible_paths(paths, rebuild=False):
         return dict(paths), rep
     why, cons = rep["why"], {}
     try:
-        cons[REF] = [_C(s) for s in segs[REF]]
+        cons[ref] = [_C(s) for s in segs[ref]]
     except _Fail as e:  # the reference keeps its outline; every other master is rebuilt from it
-        why.update({w: "Regular: " + e.why for w in names[1:]})
+        why.update({w: ref + ": " + e.why for w in names[1:]})
     for w in names[1:]:
         if w in why:
             continue
         try:
-            cons[w] = _order(cons[REF], [_C(s) for s in segs[w]])
+            cons[w] = _order(cons[ref], [_C(s) for s in segs[w]])
         except _Fail as e:
             why[w] = e.why
             continue
         if cons[w] is None:
-            why[w] = f"contours {len(segs[w])} against {len(segs[REF])}" if len(segs[w]) != len(segs[REF]) else "contours do not pair up"
+            why[w] = f"contours {len(segs[w])} against {len(segs[ref])}" if len(segs[w]) != len(segs[ref]) else "contours do not pair up"
             del cons[w]
-    topo = topology.of_path(paths[REF])
-    res = {REF: segs[REF]}
+    topo = topology.of_path(paths[ref])
+    res = {ref: segs[ref]}
     while True:
         live = [w for w in names if w in cons]
         if len(live) < 2:
@@ -541,34 +577,40 @@ def compatible_paths(paths, rebuild=False):
         new = {w: P._build(res[w]) for w in live}
         dev = {w: (P.deviation(new[w], old[w]) if res[w] != raw[w] else 0.0) for w in live}
         bad = [w for w in live[1:] if dev[w] > MAX_DEV or topology.of_path(new[w]) != topo]
-        if not bad and dev[REF] > MAX_DEV:
+        if not bad and dev[ref] > MAX_DEV:
             bad = live[1:]
         if not bad:  # between neighbours; the master further from Regular takes the blame
-            far = lambda w: abs(C.WEIGHTS[w] - C.WEIGHTS[REF])  # noqa: E731
+            far = lambda w: abs(C.WEIGHTS[w] - C.WEIGHTS[ref])  # noqa: E731
             bad = sorted({max(a, b, key=far) for a, b, t in _steps(live) if not _sound(P._build(_mix(res[a], res[b], t)), topo)})
         if not bad:
             rep["dev"] = dev
             break
         for w in bad:
-            why[w] = "deviation %.2f" % dev[w] if dev[w] > MAX_DEV else "Regular deviation" if dev[REF] > MAX_DEV else "interpolation or topology"
+            why[w] = "deviation %.2f" % dev[w] if dev[w] > MAX_DEV else ref + " deviation" if dev[ref] > MAX_DEV else "interpolation or topology"
             del cons[w]
-        res = {REF: segs[REF]}
-    rep["points"] = (sum(len(c) for c in segs[REF]), sum(len(c) for c in res[REF]))
+        res = {ref: segs[ref]}
+    rep["points"] = (sum(len(c) for c in segs[ref]), sum(len(c) for c in res[ref]))
     rep["collapsed"] = {w: k for w in res for k in [sum(s[0] == s[-1] == s[1] for c in res[w] for s in c)] if k}
     if why and not rebuild:
         rep.update(how="incompatible", dev={}, points=rep["points"][:1] * 2)
         return dict(paths), rep
     for w in names[1:]:
         if w not in res:
-            res[w], rep["rebuilt"][w] = _rebuild(res[REF], paths[w], topo)
+            res[w], rep["rebuilt"][w] = _rebuild(res[ref], paths[w], topo)
     out = {w: P._build(res[w]) for w in names}
     for w in rep["rebuilt"]:
         rep["dev"][w] = P.deviation(out[w], old[w]) if res[w] and segs[w] else 99.0
-    rep["dev"].setdefault(REF, 0.0)
+    rep["dev"].setdefault(ref, 0.0)
     rep["how"] = "fallback" if rep["rebuilt"] else "same" if all(res[w] == raw[w] for w in names) else "aligned"
-    sig = signature(out[REF])
+    sig = signature(out[ref])
     assert all(signature(out[w]) == sig for w in names), "not compatible"
     return out, rep
+
+
+def _rec(p):
+    pen = RecordingPen()
+    p.draw(pen)
+    return pen.value
 
 
 def _job(args):
@@ -577,11 +619,9 @@ def _job(args):
     out = []
     for name, recs in batch:
         res, rep = compatible_paths({w: P._replay(r) for w, r in recs.items()}, rebuild)
-        done = {}
-        for w, p in res.items():
-            pen = RecordingPen()
-            p.draw(pen)
-            done[w] = pen.value
+        done = {w: _rec(p) for w, p in res.items()}
+        for alt in rep.get("alternates", ()):
+            alt["paths"] = {w: _rec(p) for w, p in alt["paths"].items()}
         out.append((name, done, rep))
     return out
 
@@ -612,7 +652,14 @@ def compatible(sets, jobs=None, rebuild=False):
         done = map(_job, batches)
     res = {name: (recs, rep) for batch in done for name, recs, rep in batch}
     REPORT.clear()
-    REPORT.update({n: rep for n, (_, rep) in res.items()})
+    ALTERNATES.clear()
+    for n, (_, rep) in res.items():
+        alts = rep.pop("alternates", None)
+        if alts:
+            ALTERNATES[n] = [dict(a, paths={w: P._replay(r) for w, r in a["paths"].items()}) for a in alts]
+            sigs = [[signature(a["paths"][w]) for w in sets] for a in ALTERNATES[n]]
+            assert all(x == sg[0] for sg in sigs for x in sg), n
+        REPORT[n] = rep
     out = {w: gs.mapped(lambda g, w=w: g.with_(path=P._replay(res[g.name][0][w]))) for w, gs in sets.items()}
     for n in sets[REF]:
         sig = signature(out[REF][n].path)
@@ -696,7 +743,7 @@ def _main(argv):
         print(f"  Regular segments {s['points'][0]} -> {s['points'][1]}; glyphs with a zero-length curve in some master: {s['collapsed']}")
         print("  worst:", s["worst"])
         for n, why in s["incompatible_names"].items():
-            print(f"  incompatible {n}: {why}")
+            print(f"  incompatible {n}: {why}; groups {REPORT[n]['groups']}")
         for n, (rebuilt, why) in s["fallback_names"].items():
             print(f"  rebuilt {n}: {rebuilt} because {why}")
         if sheet:

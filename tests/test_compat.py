@@ -76,6 +76,15 @@ def test_odd_master_is_listed_not_bent(masters):
     out, rep = K.compatible_paths(odd)
     assert rep["how"] == "incompatible" and "Bold" in rep["why"]
     assert all(out[w] is odd[w] for w in WEIGHTS)
+    # Light and Regular still share a structure; Bold stands alone. Every drawing covers all masters.
+    assert rep["groups"] == [["Light", "Regular"], ["Bold"]]
+    first, second = rep["alternates"]
+    assert first["range"] == (300, 550) and second["range"] == (550, 700)
+    for alt in rep["alternates"]:
+        assert len({str(K.signature(alt["paths"][w])) for w in WEIGHTS}) == 1
+        for w in alt["masters"]:
+            assert P.deviation(alt["paths"][w], odd[w]) <= K.MAX_DEV
+    assert first["paths"]["Bold"] is first["paths"]["Regular"] and second["paths"]["Light"] is odd["Bold"]
     out, rep = K.compatible_paths(odd, rebuild=True)
     assert rep["how"] == "fallback" and list(rep["rebuilt"]) == ["Bold"]
     assert K.signature(out["Bold"]) == K.signature(out["Regular"]) == K.signature(out["Light"])
