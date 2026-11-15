@@ -532,6 +532,11 @@ def _rebuild(src, target, topo, near):
         return _sound(P._build(cons), topo) and all(_sane(n, cons, (0.5,), topo) for n in near)
     if good(1.0):
         return make(push), 1.0
+    if not good(0.0):  # even the bare fit onto the box is unsound (rounding closes a pocket): the source's own
+        b = bounds(P._build(src))  # drawing, moved sideways onto the box if that interpolates, else where it is
+        dx = round((tb[0] + tb[2] - b[0] - b[2]) / 2)
+        moved = [[tuple(z + dx for z in s) for s in c] for c in src]
+        return (moved if all(_sane(n, moved, (0.5,), topo) for n in near) else [[tuple(s) for s in c] for c in src]), 0.0
     lo, hi = 0.0, 1.0  # the largest share of the push that stays sound
     for _ in range(6):
         mid = (lo + hi) / 2
