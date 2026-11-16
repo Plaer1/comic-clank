@@ -93,6 +93,17 @@ def counters(rows, min_area=1):
     return n
 
 
+def nested(rows):
+    """White pixels inside two strokes in all four directions: the a of @, whose white opens to the
+    outside (so counters() sees none) and clogs at heavy weights."""
+    def strokes(seq):
+        return sum(1 for i, v in enumerate(seq) if v and (i == 0 or not seq[i - 1]))
+    cols = [list(c) for c in zip(*rows)]
+    return sum(min(strokes(r[x - 1::-1] if x else []), strokes(r[x + 1:]),
+                   strokes(cols[x][y - 1::-1] if y else []), strokes(cols[x][y + 1:])) >= 2
+               for y, r in enumerate(rows) for x, v in enumerate(r) if not v)
+
+
 def pack(rows):
     out = bytearray()
     for r in rows:
@@ -112,12 +123,15 @@ def export(weight, w, h):
             glyphs.append(pack(render(faces[0], ch, w, h, BOX, MONO)))
             continue
         # a counter must be at least ~0.6 px of the final bitmap to count
-        want = counters(render(faces[0], ch, w, h, LETTER, GREY, REF), 0.6 * REF * REF)
+        ref = render(faces[0], ch, w, h, LETTER, GREY, REF)
+        want = counters(ref, 0.6 * REF * REF)
+        alnum = ch.isalnum()
+        inner = 0 if alnum else nested(ref) / REF ** 2  # in final pixels
         best = None
         # letters and digits never switch weight: one thin letter in a bold word reads worse than a tight counter
-        for i, face in enumerate(faces[:1] if ch.isalnum() else faces):
+        for i, face in enumerate(faces[:1] if alnum else faces):
             rows = render(face, ch, w, h, LETTER, MONO)
-            miss = max(0, want - counters(rows))
+            miss = max(0, want - counters(rows)) + (inner >= 1 and nested(rows) < 0.5 * inner)
             if best is None or miss < best[0]:
                 best = (miss, rows, i)
             if not miss:
@@ -142,5 +156,29 @@ def main():
             print(out.relative_to(ROOT), n, "glyphs,", lighter, "drawn from a lighter weight")
 
 
+def sheet(weight):
+    """build/console/ComicClankMono-<Weight>-console-sheet.png: every glyph of the four sizes, pixel for pixel
+    (drawn twice as large), 32 to a row, read back from the .psfu.gz files. Needs pillow."""
+    from PIL import Image
+    blocks = []
+    for w, h in SIZES:
+        data = gzip.open(OUT / f"ComicClankMono-{weight}-{w}x{h}.psfu.gz").read()
+        _, _, head, _, n, size, gh, gw = struct.unpack("<8I", data[:32])
+        assert (gw, gh) == (w, h) and size == h * ((w + 7) // 8)
+        im = Image.new("1", (32 * (w + 1), -(-n // 32) * (h + 1)), 1)  # one pixel between cells: glyphs stay apart
+        for i in range(n):
+            g = Image.frombytes("1", (w, h), data[head + i * size:head + (i + 1) * size])
+            im.paste(g.point(lambda v: 255 - v), ((i % 32) * (w + 1), (i // 32) * (h + 1)))
+        blocks.append(im.resize((im.width * 2, im.height * 2)))
+    out = Image.new("1", (max(b.width for b in blocks) + 40, sum(b.height + 40 for b in blocks)), 1)
+    y = 20
+    for b in blocks:
+        out.paste(b, (20, y))
+        y += b.height + 40
+    out.save(OUT / f"ComicClankMono-{weight}-console-sheet.png")
+
+
 if __name__ == "__main__":
+    if "--sheet" in sys.argv:  # uv run --with freetype-py --with pillow python scripts/make_psf.py --sheet   (after a plain run)
+        sys.exit([sheet(w) for w in ("Regular", "Bold")] and 0)
     sys.exit(main())
