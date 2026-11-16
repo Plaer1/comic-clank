@@ -12,7 +12,7 @@ import math
 import unicodedata
 from functools import lru_cache
 
-from . import glyphs, topology
+from . import config as C, glyphs, topology
 from .geom import (CubicPen, Path, bounds, clean, copy, difference, embolden, intersect, is_empty, rect, remap,
                    round_corners, thin, translate, union)
 from .sans import components
@@ -602,10 +602,19 @@ def open_at(p, stem):
     return None
 
 
-def at_open(gs):
-    """gs with the bowl of @ open (open_at). Run once, on the finished outlines of a family
-    (features.features_for): a weight stage after it would close the gap again, and the Slab
-    stage needs the bowl closed to keep its counter through the embolden."""
+def _slab_weight(gs):
+    """The Slab stage hands every weight on as "Bold": its weight, from the stem of its l."""
+    from .proportional import runs
+    r = runs(gs["l"].path, [300])[0] if "l" in gs and not is_empty(gs["l"].path) else []
+    st = r[0][1] - r[0][0] if r else C.SLAB["stem"]["Bold"]
+    return min(C.SLAB["stem"], key=lambda w: abs(C.SLAB["stem"][w] - st))
+
+
+def at_open(gs, family=None, weight=None, italic=False):
+    """gs with an @ that reads (run once, on the finished outlines of a family: features.features_for).
+    First the bowl of its a is opened (open_at): a weight stage closes it from SemiBold on. Then, where
+    the owner calls the a a blot (from SemiBold up; every weight of the Slab families) or it is not
+    readable, the @ is drawn again from Comic Neue's (at_redraw)."""
     at = gs.by_unicode().get(0x40)
     if not at or "l" not in gs or is_empty(gs[at].path) or is_empty(gs["l"].path):
         return gs
@@ -615,7 +624,236 @@ def at_open(gs):
         q = open_at(gs[at].path, min(max(r[0][1] - r[0][0], 40.0), 200.0)) if r else None
     except PathOpsError:
         q = None
-    return gs if q is None else gs.mapped(lambda g: g.with_(path=snap(q, g.path)) if g.name == at else g)
+    p = gs[at].path if q is None else snap(q, gs[at].path)
+    if family is not None and weight is not None:
+        if C.FAMILIES[family].get("slab"):
+            weight = _slab_weight(gs)
+        try:
+            m = at_measure(p)
+            if not at_keep(m, family, weight):
+                N = glyphs.neue("Regular", italic)
+                r = at_redraw(p, N[N.by_unicode()[0x40]].path, m["stroke"], at_ladder(weight, family))
+                if r is not None:
+                    p = snap(r, gs[at].path)
+        except PathOpsError:
+            pass
+    return gs.mapped(lambda g: g.with_(path=p) if g.name == at else g)
+
+
+# ---------- @: a readable a inside the ring at every weight ----------
+
+AT_COUNTER = 0.55   # the a's counter holds a circle this x the @'s thinnest stroke ...
+AT_COUNTER_MIN = 40.0  # ... and at least this wide
+AT_RING = 0.35      # white between the ring and the a, x that stroke, everywhere they are not joined
+AT_MARGIN = 1.1     # a redrawn @ keeps this much over both, so the curve refit cannot take it under
+# The owner's minimums pass the slit blot of Sans SemiBold (counter 85 for 61, ring 43 for 39). An @ is
+# kept as generated only while it reads like the approved Light to Medium ones (counter 1.05 x the
+# stroke and more, ring 0.6 x and more); otherwise it is drawn again, to these.
+AT_KEEP_COUNTER = 1.0
+AT_KEEP_RING = 0.5
+AT_TARGET = 1.15  # a redrawn @ may come out this much heavier than the generated one's ring, no more
+# At text size what reads is white in units, not white against the stroke: the Mediums, the heaviest @
+# the owner calls readable, keep a counter of 0.13 to 0.15 and a ring gap of 0.08 to 0.09 of their width
+# (Sans 105 and 58 of 718, its italic 96 and 70 of 745). A redrawn @ keeps at least the lower.
+AT_TEXT_COUNTER = 0.13
+AT_TEXT_RING = 0.08
+AT_GROW = 8.0  # units a redrawn @ may stand out of the generated one's box on each side (the owner allows 10)
+
+
+def _ink(p):
+    return abs(clean(p).area)
+
+
+AT_PX = 2.0  # units per raster cell of the @ measures
+
+
+def _at_counter(p):
+    """(diameter of the largest circle in the a's counter, its centre), on a raster of the @: the
+    distance to the nearest ink of every white cell (chamfer 3-4), kept only where all four axis rays
+    meet ink twice, the a and then the ring. That is the counter, whether its bowl is open, closed
+    or joined to the ring's white by a slit; white of the ring meets ink once going out."""
+    from .proportional import runs
+    x0, y0, x1, y1 = bounds(p)
+    nx, ny = int((x1 - x0) / AT_PX) + 3, int((y1 - y0) / AT_PX) + 3
+    ys = [y0 + (j - 1 + 0.5) * AT_PX for j in range(ny)]
+    ink = [[False] * nx for _ in range(ny)]
+    for j, rr in enumerate(runs(p, ys)):
+        row = ink[j]
+        for a, b in rr:
+            for i in range(max(0, int((a - x0) / AT_PX + 0.5) + 1), min(nx, int((b - x0) / AT_PX + 0.5) + 1)):
+                row[i] = True
+    big = 10 ** 9
+    D = [[0 if ink[j][i] else big for i in range(nx)] for j in range(ny)]
+    for j in range(ny):
+        for i in range(nx):
+            if D[j][i]:
+                v = D[j][i]
+                if i:
+                    v = min(v, D[j][i - 1] + 3)
+                if j:
+                    v = min(v, D[j - 1][i] + 3)
+                    if i:
+                        v = min(v, D[j - 1][i - 1] + 4)
+                    if i + 1 < nx:
+                        v = min(v, D[j - 1][i + 1] + 4)
+                D[j][i] = v
+    for j in range(ny - 1, -1, -1):
+        for i in range(nx - 1, -1, -1):
+            if D[j][i]:
+                v = D[j][i]
+                if i + 1 < nx:
+                    v = min(v, D[j][i + 1] + 3)
+                if j + 1 < ny:
+                    v = min(v, D[j + 1][i] + 3)
+                    if i + 1 < nx:
+                        v = min(v, D[j + 1][i + 1] + 4)
+                    if i:
+                        v = min(v, D[j + 1][i - 1] + 4)
+                D[j][i] = v
+
+    def onward(line):  # ink runs from each cell to the end of the line
+        out, n, prev = [0] * len(line), 0, False
+        for k in range(len(line) - 1, -1, -1):
+            if line[k] and not prev:
+                n += 1
+            prev = line[k]
+            out[k] = n
+        return out
+    right = [onward(row) for row in ink]
+    left = [onward(row[::-1])[::-1] for row in ink]
+    cols = [[ink[j][i] for j in range(ny)] for i in range(nx)]
+    up = [onward(c) for c in cols]
+    down = [onward(c[::-1])[::-1] for c in cols]
+    best, at = 0, None
+    for j in range(ny):
+        for i in range(nx):
+            d = D[j][i]
+            if best < d < big and right[j][i] >= 2 and left[j][i] >= 2 and up[i][j] >= 2 and down[i][j] >= 2:
+                best, at = d, (x0 + (i - 1 + 0.5) * AT_PX, ys[j])
+    return 2 * best / 3 * AT_PX, at
+
+
+def _at_rays(p, centre, n=72):
+    """(narrowest white between the ring and the a, median width of the ring) along rays from the a's
+    counter: on each ray the outermost stroke is the ring and the white just inside it the gap. Rays
+    where ring and a are one stroke (the tail's join), and their neighbours within 25 degrees, are left
+    out: that white runs out to the crotch by design."""
+    from .proportional import runs
+    cx, cy = centre
+    found = []
+    for i in range(n):
+        t = 2 * math.pi * i / n
+        c, sn = math.cos(t), math.sin(t)
+        q = remap(p, lambda x, y: (cx + (x - cx) * c + (y - cy) * sn, cy - (x - cx) * sn + (y - cy) * c))  # the ray along +x
+        rr = [(a, b) for a, b in runs(q, [cy])[0] if b > cx and b - a >= 6]
+        found.append((rr[-1][0] - rr[-2][1], rr[-1][1] - rr[-1][0]) if len(rr) >= 2 else None)
+    joined = [i for i, w in enumerate(found) if w is None]
+    keep = [w for i, w in enumerate(found) if w is not None
+            and all(min(abs(i - j), n - abs(i - j)) * 360 / n > 25 for j in joined)]
+    if not keep:
+        return 0.0, 0.0
+    widths = sorted(w for _, w in keep)
+    return min(g for g, _ in keep), widths[len(widths) // 2]
+
+
+def at_measure(p):
+    """{pieces, holes, stroke, counter, ring, ink} of an @. stroke: the median width of its ring
+    (a stroke here thinner than that only makes the requirements easier)."""
+    q = clean(p)
+    t = topology.of_path(q) or (0, 0)
+    counter, centre = _at_counter(q)
+    x0, y0, x1, y1 = bounds(q)
+    ring, s = _at_rays(q, centre or ((x0 + x1) / 2, (y0 + y1) / 2))
+    return dict(pieces=t[0], holes=t[1], stroke=round(s, 1), ink=round(_ink(q)),
+                counter=round(counter, 1), ring=round(ring, 1) if centre else 0.0)
+
+
+def at_readable(m, margin=1.0, counter=AT_COUNTER, ring=AT_RING):
+    return m["pieces"] == 1 and m["holes"] == 0 and m["counter"] >= margin * max(AT_COUNTER_MIN, counter * m["stroke"]) \
+        and m["ring"] >= margin * ring * m["stroke"]
+
+
+AT_KEPT = ("Light", "Regular", "Medium")  # owner: these read; from SemiBold up the a is a blot
+
+
+def at_keep(m, family, weight):
+    """Does the generated @ stay? The owner's call: Light to Medium do where they are readable;
+    from SemiBold up, and in the Slab families at every weight, the a is a blot: drawn again."""
+    return weight in AT_KEPT and not C.FAMILIES[family].get("slab") and at_readable(m)
+
+
+def at_ladder(weight, family):
+    """Share of the heaviest readable ink (over the bare drawing) a redrawn @ takes. Bold takes it all,
+    SemiBold nearly all: readable caps them at about Medium's ink already (the owner: no lighter than it
+    must be). Lighter weights are redrawn only where the whole ladder is (Slab) or theirs failed
+    (Dyslexic Mono): they step down with the family's stems, as their boxes alone would not."""
+    if weight in ("SemiBold", "Bold"):
+        return {"SemiBold": 0.95, "Bold": 1.0}[weight]
+    f = C.FAMILIES[family]
+    if f.get("slab"):
+        return C.SLAB["stem"][weight] / C.SLAB["stem"]["Bold"]
+    return C.stem(weight, f["dyslexic"]) / C.stem("Bold", f["dyslexic"])
+
+
+def at_redraw(p, src, target, ladder=1.0, report=None):
+    """@ drawn again from `src` (Comic Neue Regular's @: the bowl of its a open, the ring well clear)
+    inside p's box (AT_GROW larger each side), grown evenly by e: the heaviest e that keeps it readable
+    (at_readable with AT_MARGIN, and the text-size floors) and its ring no heavier than AT_TARGET x
+    `target` (the generated @'s stroke); then `ladder` of that ink over the bare drawing, so that one
+    weight is never as heavy as the next. None if nothing reads. (Growing the ring outward as well, to
+    carry more ink, was tried: what it gains, the smaller a it needs gives back.)"""
+    x0, y0, x1, y1 = bounds(p)
+    x0, y0, x1, y1 = x0 - AT_GROW, y0 - AT_GROW, x1 + AT_GROW, y1 + AT_GROW
+    sx0, sy0, sx1, sy1 = bounds(src)
+    w = x1 - x0
+
+    def draw(e):
+        kx, ky = (x1 - x0 - 2 * e) / (sx1 - sx0), (y1 - y0 - 2 * e) / (sy1 - sy0)
+        q = remap(src, lambda x, y: (x0 + e + (x - sx0) * kx, y0 + e + (y - sy0) * ky))
+        q = clean(embolden(q, e)) if e > 0 else clean(q)
+        # Comic Neue leaves 32 units between the bowl's terminal and the stem: growth past 16 a side
+        # shuts it, and it is cut again where it was (open_at), now in an a with its counter
+        t = topology.of_path(q)
+        if t and t[1]:
+            o = open_at(q, target)
+            q = o if o is not None else q
+        return q
+
+    def ok(e):
+        try:
+            q = draw(e)
+            m = at_measure(q)
+        except PathOpsError:
+            return None
+        b = bounds(q)
+        good = at_readable(m, AT_MARGIN) and m["counter"] >= AT_TEXT_COUNTER * w and m["ring"] >= AT_TEXT_RING * w \
+            and m["stroke"] <= AT_TARGET * target and max(abs(u - v) for u, v in zip(b, (x0, y0, x1, y1))) <= 2
+        return (q, m) if good else None
+
+    bare = ok(0.0)
+    if bare is None:
+        return None
+    lo, hi = 0.0, 60.0
+    for _ in range(8):  # the heaviest readable e (more weight only closes white)
+        e = (lo + hi) / 2
+        if ok(e) is None:
+            hi = e
+        else:
+            lo = e
+    q, m = ok(lo) or bare
+    if ladder < 1:  # lighter weights: the same drawing grown less
+        want = bare[1]["ink"] + ladder * (m["ink"] - bare[1]["ink"])
+        a, b = 0.0, lo
+        for _ in range(7):
+            e = (a + b) / 2
+            r = ok(e)
+            if r is not None and r[1]["ink"] <= want:
+                a, q, m = e, r[0], r[1]
+            else:
+                b = e
+    if report is not None:
+        report.update(e=round(lo, 1), ink=m["ink"])
+    return q
 
 
 @lru_cache(maxsize=None)

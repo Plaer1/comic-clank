@@ -110,3 +110,24 @@ def test_hairline_weld_that_closes_a_counter_is_cut():
     q = unweld._uncork(unweld.clean(shut), (1, 0))
     assert q is not None and topology.of_path(q) == (1, 0) and abs(q.area) > 0.995 * abs(shut.area)
     assert unweld._uncork(unweld.clean(difference(rect(0, 0, 400, 400), rect(100, 100, 300, 300))), (1, 0)) is None  # a real ring: walls too thick
+
+
+def test_at_measure_and_redraw():
+    """The @ of SemiBold and up was a blot (an a with a slit cut in it): the measure says so, and the
+    redraw from Comic Neue Regular's @ reads, at the same box, one piece and no hole."""
+    from pipeline import glyphs
+    from pipeline.geom import embolden
+    reg = glyphs.neue("Regular", False)
+    at = unweld.clean(reg[reg.by_unicode()[0x40]].path)
+    m = unweld.at_measure(at)
+    assert (m["pieces"], m["holes"]) == (1, 0) and m["counter"] > 130 and m["ring"] > 90, m
+    blot = unweld.open_at(unweld.clean(embolden(at, 34)), 130) or unweld.clean(embolden(at, 34))  # a heavy weight's @
+    mb = unweld.at_measure(blot)
+    assert not unweld.at_keep(mb, "Sans", "Bold") and not unweld.at_readable(mb, 1.0, unweld.AT_KEEP_COUNTER, unweld.AT_KEEP_RING), mb
+    q = unweld.at_redraw(blot, at, mb["stroke"])
+    assert q is not None
+    mq = unweld.at_measure(q)
+    w = bounds(blot)[2] - bounds(blot)[0]
+    assert unweld.at_readable(mq, unweld.AT_MARGIN) and mq["counter"] >= unweld.AT_TEXT_COUNTER * w, mq
+    assert max(abs(a - b) for a, b in zip(bounds(q), bounds(blot))) <= 10
+    assert unweld.at_keep(m, "Sans", "Regular") and not unweld.at_keep(m, "Slab", "Regular")  # owner: Slab redrawn at every weight
