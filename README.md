@@ -1,6 +1,6 @@
 # Comic Clank · 1.0
 
-<img src="docs/img/hero.png" alt="An Open Clank window: the ten families in a sidebar, the name Comic Clank in color over the line “there is a war going on for your mind”, and a line of code with ligatures." width="100%">
+<img src="comic-clank/docs/img/hero.png" alt="An Open Clank window: the ten families in a sidebar, the name Comic Clank in color over the line “there is a war going on for your mind”, and a line of code with ligatures." width="100%">
 
 Comic Clank is a comic-hand type family that takes itself just seriously enough: friendly letters for prose, a coding font with every Fira Code ligature, and a Dyslexic cut for readers who want the letters harder to mix up. Ten families, 100 fonts, 1799 characters in every font. Open source under the SIL Open Font License 1.1.
 
@@ -8,7 +8,7 @@ Comic Clank is a comic-hand type family that takes itself just seriously enough:
 
 ## Ten families, one hand
 
-![Families window: one sample line in each of the ten families, with the family name and its spacing.](docs/img/families.png)
+![Families window: one sample line in each of the ten families, with the family name and its spacing.](comic-clank/docs/img/families.png)
 
 | Family | For |
 |---|---|
@@ -25,13 +25,13 @@ Comic Clank is a comic-hand type family that takes itself just seriously enough:
 
 Every family comes in five weights, upright and italic: 100 fonts. Each family also comes as two variable fonts (upright and italic) with a weight axis from 300 to 700.
 
-![Weights window: Light, Regular, Medium, SemiBold and Bold, upright and italic, over a slider from 300 to 700.](docs/img/weights.png)
+![Weights window: Light, Regular, Medium, SemiBold and Bold, upright and italic, over a slider from 300 to 700.](comic-clank/docs/img/weights.png)
 
 ## For code
 
 All ten families carry the Fira Code glyph set and its ligatures. The Mono families keep them on the grid; the proportional ones get proportional versions.
 
-![Editor window: code in Comic Clank Mono, with ligatures for arrows, comparisons, pipes and comments, and the two eyes.](docs/img/code.png)
+![Editor window: code in Comic Clank Mono, with ligatures for arrows, comparisons, pipes and comments, and the two eyes.](comic-clank/docs/img/code.png)
 
 - **Tables:** in the proportional families `tnum` gives the figures one width.
 - **Stylistic sets:** ss01 to ss10 carry Fira Code's names, so applications can list them.
@@ -41,19 +41,19 @@ All ten families carry the Fira Code glyph set and its ligatures. The Mono famil
 
 **Comic Clank Dyslexic** is drawn so that letters which are mirror images of each other stop being mirror images: different lean, different length, a spur here, a tail there. Stems are heavier at the foot, the dots on `i` and `j` are wedges, and the zero is dotted.
 
-![Reading window: b d p q, n u, m w, I l 1, 0 O and i j in Comic Clank, then in Comic Clank Dyslexic.](docs/img/dyslexic.png)
+![Reading window: b d p q, n u, m w, I l 1, 0 O and i j in Comic Clank, then in Comic Clank Dyslexic.](comic-clank/docs/img/dyslexic.png)
 
 ## Languages, marks and the eye
 
 Latin with its accents, Cyrillic, Greek including polytonic, all 112 combining marks from U+0300 to U+036F with stacking, and two eyes at U+E100 and U+E101.
 
-![Languages window: Latin, Cyrillic, Greek, stacked marks and symbols, characters drawn here, and the two eyes.](docs/img/world.png)
+![Languages window: Latin, Cyrillic, Greek, stacked marks and symbols, characters drawn here, and the two eyes.](comic-clank/docs/img/world.png)
 
 Every font has the same 1799 characters. 90 of them are drawn from each font's own strokes (88 are in no upstream font, Ḿ ḿ are in Comic Neue's italics only): IPA letters and symbols, Georgian ა ლ with their capitals Ა Ლ, Armenian Ծ ծ, and single characters and signs from kana, Hangul, Yi, Ethiopic, Canadian syllabics, Tibetan, Devanagari, Bengali, Gurmukhi, Tamil, Telugu, Kannada, Lao and Arabic. They are the characters of one test text and their case partners, not those scripts in full.
 
 ## Get the fonts
 
-1. The fonts are in [`fonts/`](fonts/), one folder per family, as hinted OTF and TTF, plus WOFF2 for the web. Use the OTF files unless something asks for TTF. `Variable/` holds the variable fonts (`[wght]` in the file name): one file for every weight between Light and Bold. They are not hinted; on low-resolution Windows screens the static files look crisper.
+1. The fonts are in [`comic-clank/fonts/`](comic-clank/fonts/), one folder per family, as hinted OTF and TTF, plus WOFF2 for the web. Use the OTF files unless something asks for TTF. `Variable/` holds the variable fonts (`[wght]` in the file name): one file for every weight between Light and Bold. They are not hinted; on low-resolution Windows screens the static files look crisper.
 2. Install them.
    - **Linux**: copy the files to `~/.local/share/fonts/`, then run `fc-cache -f`.
    - **macOS**: open the files in Font Book, or copy them to `~/Library/Fonts/`.
@@ -80,11 +80,12 @@ or the variable font, for any weight from 300 to 700:
 
 ## Build from source
 
-The fonts are generated: a Python pipeline in [`pipeline/`](pipeline/) reshapes the pinned upstream fonts in [`sources/upstream/`](sources/upstream/). There are no hand-drawn masters to open.
+The fonts are generated: a Python pipeline in [`comic-clank/pipeline/`](comic-clank/pipeline/) reshapes the pinned upstream fonts in [`comic-clank/sources/upstream/`](comic-clank/sources/upstream/). There are no hand-drawn masters to open.
 
-You need [uv](https://docs.astral.sh/uv/) and Python 3.11 to 3.13. uv installs everything else (fontmake, AFDKO, skia-pathops, ttfautohint).
+You need [uv](https://docs.astral.sh/uv/) and Python 3.11 to 3.13. uv installs everything else (fontmake, AFDKO, skia-pathops, ttfautohint). The commands below run in `comic-clank/`, and the paths in this section are relative to it.
 
 ```bash
+cd comic-clank
 uv run python scripts/build.py
 ```
 
@@ -120,6 +121,6 @@ The images on this page come from `scripts/make_branding.py` (needs Google Chrom
 
 ## Credits and license
 
-Comic Clank is built from [Comic Neue](https://github.com/crozynski/comicneue) (SIL OFL 1.1), [Fira Code](https://github.com/tonsky/FiraCode) (SIL OFL 1.1) and [OpenDyslexic](https://opendyslexic.org) (SIL OFL 1.1, Reserved Font Name "OpenDyslexic"; Comic Clank does not use that name). [Comic Mono](https://github.com/dtinth/comic-mono-font) and [Comic Shanns](https://github.com/shannpersand/comic-shanns) (MIT) were studied for their monospacing approach; no code or outlines are used. The eye, the colors and the window style of the pictures are those of [Open Clank](https://github.com/Plaer1/open-clank). Full credits are in [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md); pinned upstream copies with their licence texts are in [sources/upstream/](sources/upstream/) and [licenses/](licenses/).
+Comic Clank is built from [Comic Neue](https://github.com/crozynski/comicneue) (SIL OFL 1.1), [Fira Code](https://github.com/tonsky/FiraCode) (SIL OFL 1.1) and [OpenDyslexic](https://opendyslexic.org) (SIL OFL 1.1, Reserved Font Name "OpenDyslexic"; Comic Clank does not use that name). [Comic Mono](https://github.com/dtinth/comic-mono-font) and [Comic Shanns](https://github.com/shannpersand/comic-shanns) (MIT) were studied for their monospacing approach; no code or outlines are used. The eye, the colors and the window style of the pictures are those of [Open Clank](https://github.com/Plaer1/open-clank). Full credits are in [ACKNOWLEDGMENTS.md](comic-clank/ACKNOWLEDGMENTS.md); pinned upstream copies with their licence texts are in [comic-clank/sources/upstream/](comic-clank/sources/upstream/) and [comic-clank/licenses/](comic-clank/licenses/).
 
-Comic Clank is under the [SIL Open Font License 1.1](OFL.txt), with copies in each family folder under [fonts/](fonts/). The font files carry the notice in their name tables. Upstream licence texts: [licenses/](licenses/).
+Comic Clank is under the [SIL Open Font License 1.1](OFL.txt), with copies in each family folder under [comic-clank/fonts/](comic-clank/fonts/). The font files carry the notice in their name tables. Upstream licence texts: [comic-clank/licenses/](comic-clank/licenses/).
