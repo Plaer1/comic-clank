@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.png">
-    <img src="docs/img/hero.png" alt="Comic Clank, with the Clank eye in a gold burst. 8 families, 80 fonts, code ligatures, 4+ formats." width="100%">
+    <img src="docs/img/hero.png" alt="Comic Clank, with the Clank eye in a gold burst. 10 families, 100 fonts, code ligatures, 4+ formats." width="100%">
   </picture>
 </p>
 
@@ -9,30 +9,32 @@
 
 A comic-hand type family that takes itself just seriously enough: friendly letters for prose, a real coding font with every Fira Code ligature, and a Dyslexic cut for readers who want the letters harder to mix up.
 
-Open source under the SIL Open Font License 1.1. Status: pre-release (0.3).
+Open source under the SIL Open Font License 1.1. Version 1.0.
 
 ## The families
 
-<p align="center"><img src="docs/img/families.png" alt="One sample line in each of the eight families: Comic Clank, Serif, Mono, Serif Mono, Dyslexic, Dyslexic Mono, Slab and Slab Serif." width="100%"></p>
+<p align="center"><img src="docs/img/families.png" alt="One sample line in each of the ten families: Comic Clank, Serif, Mono, Serif Mono, Dyslexic, Dyslexic Mono, Serif Dyslexic, Serif Dyslexic Mono, Slab and Slab Serif." width="100%"></p>
 
 | Family | For |
 |---|---|
 | **Comic Clank** | The primary Sans. Text, UI, anything. |
 | **Comic Clank Serif** | The same hand with slab feet. |
-| **Comic Clank Mono** | Code and terminals. Every glyph is 600 units wide. |
+| **Comic Clank Mono** | Code and terminals. Every glyph is one 600-unit cell; East Asian wide characters take two. No serifs: plain i j l r. |
 | **Comic Clank Serif Mono** | Mono with slabs. |
 | **Comic Clank Dyslexic** | Bottom-heavy strokes, mirror letters made unlike, looser spacing. |
 | **Comic Clank Dyslexic Mono** | The Dyslexic cut on the 600 grid. |
+| **Comic Clank Serif Dyslexic** | The Dyslexic cut with slabs. |
+| **Comic Clank Serif Dyslexic Mono** | Serif Dyslexic on the 600 grid. |
 | **Comic Clank Slab** | Heavy display. |
 | **Comic Clank Slab Serif** | Heavy display with slabs. |
 
-Every family comes in five weights, upright and italic: 80 fonts. Each family also comes as two variable fonts (upright and italic) with a weight axis from 300 to 700.
+Every family comes in five weights, upright and italic: 100 fonts. Each family also comes as two variable fonts (upright and italic) with a weight axis from 300 to 700.
 
 <p align="center"><img src="docs/img/weights.png" alt="Light, Regular, Medium, SemiBold and Bold, upright and italic, with their weight values 300 to 700." width="100%"></p>
 
 ## For code
 
-All eight families carry the Fira Code glyph set and its ligatures; the Mono families keep them on the grid, the proportional ones get proportional versions.
+All ten families carry the Fira Code glyph set and its ligatures; the Mono families keep them on the grid, the proportional ones get proportional versions. In the proportional families `tnum` gives the figures one width for tables. The stylistic sets ss01 to ss10 carry Fira Code's names, so applications can list them.
 
 <p align="center"><img src="docs/img/code.png" alt="Code set in Comic Clank Mono showing ligatures for arrows, comparisons and comments." width="100%"></p>
 
@@ -45,6 +47,8 @@ Comic Clank Dyslexic is drawn so that letters which are mirror images of each ot
 ## Languages, marks and the eye
 
 Latin with its accents, Cyrillic, Greek including polytonic, all 112 combining marks from U+0300 to U+036F with stacking, and two eyes at U+E100 and U+E101. Type `:clanker_eyeluminatti:` or `:clanker_eyeluminatti_dark:` and the font draws the eye.
+
+Every font has the same 1799 characters. 90 of them are drawn from each font's own strokes (88 are in no upstream font, Ḿ ḿ are in Comic Neue's italics only): IPA letters and symbols, Georgian ა ლ with their capitals Ა Ლ, Armenian Ծ ծ, and single characters and signs from kana, Hangul, Yi, Ethiopic, Canadian syllabics, Tibetan, Devanagari, Bengali, Gurmukhi, Tamil, Telugu, Kannada, Lao and Arabic. They are the characters of one test text and their case partners, not those scripts in full.
 
 <p align="center"><img src="docs/img/world.png" alt="Sample lines in Latin, Cyrillic and Greek, stacked combining marks, fractions and symbols, and the two eye glyphs." width="100%"></p>
 
@@ -86,7 +90,7 @@ You need [uv](https://docs.astral.sh/uv/) and Python 3.11 to 3.13. uv installs e
 uv run python scripts/build.py
 ```
 
-That draws the 80 master glyph sets (`build/ufo/`), then writes the 80 static fonts as OTF, TTF and WOFF2 and the 16 variable fonts to `build/fonts/<family>/`. It takes about two hours on twelve cores. To build less:
+That draws the 100 master glyph sets (`build/ufo/`), then writes the 100 static fonts as OTF, TTF and WOFF2 and the 20 variable fonts to `build/fonts/<family>/`. It takes about two hours with `-j 6` on an 8-core Apple M1. To build less:
 
 ```bash
 uv run python scripts/build.py -f Mono --upright
@@ -94,7 +98,7 @@ uv run python scripts/build.py -f Mono --upright
 
 | Option | Meaning |
 |---|---|
-| `-f` | Family: `Sans`, `Serif`, `Mono`, `SerifMono`, `Dyslexic`, `DyslexicMono`, `Slab`, `SlabSerif`. Repeatable. |
+| `-f` | Family: `Sans`, `Serif`, `Mono`, `SerifMono`, `Dyslexic`, `DyslexicMono`, `SerifDyslexic`, `SerifDyslexicMono`, `Slab`, `SlabSerif`. Repeatable. |
 | `-w` | Masters to draw: `Light`, `Regular`, `Medium`, `SemiBold`, `Bold`. Repeatable. The fonts of a family need all five. |
 | `--upright`, `--italic` | One slant only. |
 | `-j N` | Jobs at once (default 6). |
@@ -127,9 +131,9 @@ runs the stage tests (slow: they build glyph sets) and the font gates in `tests/
 make release-check
 ```
 
-runs the font gates on every file, with the ttx round trip. Add fontbakery with `CC_RELEASE=1 uv run --with fontbakery pytest -q tests/test_fonts.py --basetemp=build/pytest-tmp` (the temporary files are large; keep them off a small `/tmp`).
+runs the font gates on every file, with the ttx round trip. The fontbakery gate never runs `fontdata_namecheck`, which sends the family name to a web service. Add fontbakery with `CC_RELEASE=1 uv run --with fontbakery pytest -q tests/test_fonts.py --basetemp=build/pytest-tmp` (the temporary files are large; keep them off a small `/tmp`).
 
-The images on this page come from `scripts/make_branding.py` (needs ImageMagick). Linux console and GRUB fonts come from `scripts/make_psf.py`.
+The images on this page come from `scripts/make_branding.py` (needs ImageMagick or Google Chrome). Linux console and GRUB fonts come from `scripts/make_psf.py`.
 
 ## Credits
 
