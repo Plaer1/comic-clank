@@ -8,16 +8,22 @@
   U+0653  ٓ  ARABIC MADDAH ABOVE
   U+0654  ٔ  ARABIC HAMZA ABOVE
   U+0655  ٕ  ARABIC HAMZA BELOW
+  U+0669 ٩  ARABIC-INDIC DIGIT NINE              (1.0.1, worker WA, .clanker/futures/kaomoji.md:
+  U+06F6 ۶  EXTENDED ARABIC-INDIC DIGIT SIX       the raised arms of ٩(◕‿◕)۶)
 
 Drawn with the accents' pen (k.t) at the size of this font's own accents, after Geeza Pro (the
 proof's reference); ؞ is this font's own ∴. Sizes grow a little with the stroke, so
 the small whites stay open at Bold. Hamza below keeps above -400 by being drawn smaller, pen and
 all, where it would reach further (the Bold weights, every Slab weight).
+The digits are spacing glyphs drawn with the stem's pen on the baseline at the height of this
+font's 9, in SF Arabic Rounded's proportions.
 """
 import math
 
+from .. import mono
 from .brahmic import _dust
-from .kit import Shape, bounds, scale, union
+from .kit import Shape, bounds, scale, translate, union
+from .latin import L, M, arc, cubic
 
 
 def _mw(k):
@@ -122,6 +128,58 @@ def triple_dot(k):
     return union(union(k.dot(-s / 2, y), k.dot(s / 2, y)), k.dot(0, y + s * math.sqrt(3) / 2))
 
 
+def _figure(k):
+    """Height of this font's figures: the top of its 9."""
+    return bounds(k.part("nine"))[3]
+
+
+def _tangent(cx, cy, rx, ry, bx, by):
+    """Where a line from (bx, by) touches the ellipse, on the ellipse's right."""
+    u, v = (bx - cx) / rx, (by - cy) / ry
+    a, d = math.atan2(v, u), math.acos(1 / math.hypot(u, v))
+    return max((cx + rx * math.cos(a + s * d), cy + ry * math.sin(a + s * d)) for s in (1, -1))
+
+
+def nine(k):
+    """٩ (the raised fist in ٩(◕‿◕)۶): a round loop at the top, the stem leaving its right side as a
+    tangent and running down to the baseline, leaning a little to the right: the loop 0.55 of the
+    figure height (its eye at least 0.17 of it: Slab from Regular on, Dyslexic Bold), the stem's foot
+    0.07 of it right of the loop."""
+    H, w = _figure(k), k.stem
+    ry = max((0.55 * H - w) / 2, (0.17 * H + w) / 2)
+    rx = 0.95 * ry
+    cy = H - w / 2 - ry
+    bx, by = rx + 0.07 * H, w / 2
+    tx, ty = _tangent(0, cy, rx, ry, bx, by)
+    return k.stroke(k.ellipse(0, cy, rx, ry), f"{M(tx, ty)} {L(bx, by)}")
+
+
+def six(k):
+    """۶ (the raised hand in ٩(◕‿◕)۶): a small c open to the right at the top, its lower arm running
+    out to the right; from near the arm's end a tail sweeps down to the left, to the baseline under
+    the c's back. The c 0.48 of the figure height (its white at least 0.16 of it: Slab, and from
+    SemiBold on elsewhere). Mono: narrower
+    where it would not fit the cell less 30 each side, and centred by its box, kept there (base: the
+    6's advance, the cell): the kit's centring on the mid-height runs misses the arm and pushed it
+    out of the cell (Dyslexic Mono by 41 units)."""
+    H, w = _figure(k), k.stem
+    ry = max((0.48 * H - w) / 2, (0.16 * H + w) / 2)
+    rx, arm, start, foot = 0.25 * H, 0.27 * H, 0.12 * H, 0.05 * H
+    if k.mono:
+        f = min(1.0, (k.cell - 60 - w) / (rx + arm + foot))
+        rx, arm, start, foot = rx * f, arm * f, start * f, foot * f
+    cy = H - w / 2 - ry
+    ya = cy - ry
+    sx, sy = rx * math.cos(math.radians(52)), cy + ry * math.sin(math.radians(52))
+    head = f"{M(sx, sy)} {arc(0, cy, rx, ry, 52, 270)} {L(arm, ya + 0.03 * H)}"
+    p0, p1 = (start, ya + 0.01 * H), (-rx - foot, w / 2)
+    p = _dust(k.stroke(head, f"{M(*p0)} {cubic(p0, 212, p1, 250)}"))
+    if not k.mono:
+        return Shape(p)
+    x0, _, x1, _ = bounds(p)
+    return Shape(translate(p, k.cell / 2 - mono.ITALIC_MID * k.tan - (x0 + x1) / 2), base="six")
+
+
 RECIPES = {
     0x0616: lambda k: k.top(_dust(alef_lam_yeh(k))),
     0x061E: lambda k: Shape(_dust(triple_dot(k))),
@@ -131,4 +189,6 @@ RECIPES = {
     0x0653: lambda k: k.top(_dust(maddah(k))),
     0x0654: lambda k: k.top(_dust(hamza(k))),
     0x0655: lambda k: k.bottom(_dust(hamza(k, budget=400 + k.BELOW - 4))),
+    0x0669: lambda k: Shape(_dust(nine(k))),
+    0x06F6: six,
 }

@@ -24,12 +24,19 @@
   U+1EBD ẽ  LATIN SMALL LETTER E WITH TILDE
   U+01F8 Ǹ  LATIN CAPITAL LETTER N WITH GRAVE
   U+01F9 ǹ  LATIN SMALL LETTER N WITH GRAVE
+  U+0294 ʔ  LATIN LETTER GLOTTAL STOP                (1.0.1, worker WA, .clanker/futures/kaomoji.md:
+  U+0295 ʕ  LATIN LETTER PHARYNGEAL VOICED FRICATIVE  the text faces ʕ•ᴥ•ʔ ( ͡° ͜ʖ ͡°) ʘ‿ʘ (ᵔᴥᵔ))
+  U+0296 ʖ  LATIN LETTER INVERTED GLOTTAL STOP
+  U+0298 ʘ  LATIN LETTER BILABIAL CLICK
+  U+1D25 ᴥ  LATIN LETTER AIN
+  U+1D54 ᵔ  MODIFIER LETTER SMALL TOP HALF O
 
 Letters built on this font's own letters (Ɵ ɵ ȯ ɷ ᴗ from O and o, Ḿ ḿ from M m and the acute of Ń ń,
 Ȯ from O and the dot of Ċ, ẽ Ẽ from e E and the tilde of ñ Ñ, ǹ Ǹ from n N and the grave of ò Ò,
 Ʃ its Σ (Unicode draws the capital esh as a sigma), Ƒ its F with the foot of its ƒ, the accents from
-its acute, ring, grave and dots); the rest drawn with its round pen at the stem (letters) or the
-accents' stroke (marks). The helpers at the top are shared with symbols.py.
+its acute, ring, grave and dots, ʔ ʕ ʖ from its ?, ʘ from its O and the period's dot, ᵔ from its º);
+the rest drawn with its round pen at the stem (letters) or the accents' stroke (marks). The helpers
+at the top are shared with symbols.py and arabic.py.
 """
 import math
 
@@ -133,6 +140,15 @@ def arc(cx, cy, rx, ry, a0, a1):
         c2 = (p3[0] + h * rx * math.sin(t1), p3[1] - h * ry * math.cos(t1))
         out.append(f"C {c1[0]:.1f} {c1[1]:.1f} {c2[0]:.1f} {c2[1]:.1f} {p3[0]:.1f} {p3[1]:.1f}")
     return " ".join(out)
+
+
+def cubic(p0, a0, p1, a1, f=0.4):
+    """SVG path data: a cubic from the current point p0, leaving it at angle a0 (degrees), to p1,
+    arriving there travelling at angle a1; handles f of the chord long."""
+    d = f * math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+    c1 = (p0[0] + d * math.cos(math.radians(a0)), p0[1] + d * math.sin(math.radians(a0)))
+    c2 = (p1[0] - d * math.cos(math.radians(a1)), p1[1] - d * math.sin(math.radians(a1)))
+    return f"C {c1[0]:.1f} {c1[1]:.1f} {c2[0]:.1f} {c2[1]:.1f} {p1[0]:.1f} {p1[1]:.1f}"
 
 
 def M(x, y):
@@ -355,6 +371,109 @@ def left_half_ring(k):
     return Shape(put(round_cut(r, "left", x=(x0 + x1) / 2), cy=k.xh / 2))
 
 
+def question_hook(k):
+    """This font's ? without its dot (the contour that ends lowest)."""
+    q = k.part("question")
+    low = min(c.bounds[3] for c in q.contours)
+    h = pick(q, lambda c: c.bounds[3] > low + 1)
+    assert not is_empty(h) and len(list(h.contours)) < len(list(q.contours)), "question: no dot of its own"
+    return h
+
+
+CUT = 0.2    # ʔ: where the ?'s tail is cut, share of the hook's height up from its lowest point
+BEND = 1.5   # ʔ: radius of the bend into the stem, in tail strokes
+
+
+def glottal_stop(k):
+    """ʔ drawn on this font's ?: the hook without the dot, its tail cut where it runs straight and
+    carried on with the pen at the tail's own stroke, in a bend down into an upright stem to the
+    baseline (the stem lands under the middle of the hook). The cut goes up where the bend would
+    run under the baseline (Slab from Regular on, whose ? hangs low: 0.24 to 0.3 of the hook up)."""
+    h = question_hook(k)
+    _, ye, _, yt = bounds(h)
+
+    def centre(y):
+        a, b = runs(h, y=y)[-1]
+        return (a + b) / 2, b - a
+
+    for i in range(26):
+        yc = ye + (CUT + 0.01 * i) * (yt - ye)
+        (xa, _), (xc, run), (xb, _) = centre(yc - 8), centre(yc), centre(yc + 8)
+        th = math.atan2(16, xb - xa)                  # the tail's slope (up to the right)
+        t = run * math.sin(th)                        # its stroke, across it
+        R = max(BEND * t, 0.16 * (yt - ye))           # Light: no tighter than the heavy weights' bend
+        if yc - R * math.cos(th) >= 0.8 * t:          # room under the bend for some straight stem
+            break
+    cx, cy = xc + R * math.sin(th), yc - R * math.cos(th)   # the bend's centre
+    back = 0.6 * t                                    # the pen starts inside the kept tail
+    path = (f"{M(xc + back * math.cos(th), yc + back * math.sin(th))} {L(xc, yc)} "
+            f"{arc(cx, cy, R, R, 90 + math.degrees(th), 180)} {L(cx - R, t / 2)}")
+    return union(intersect(h, rect(-BIG, yc, BIG, BIG)), k.stroke(path, w=t))
+
+
+def glottal(k, how=""):
+    """ʔ; ʕ (how "reversed"): ʔ mirrored, so the bear's cheeks in ʕ•ᴥ•ʔ pair as mirror images;
+    ʖ (how "inverted"): ʔ upside down, its bowl on the o's bottom, as the system fonts draw it (the
+    nose in ( ͡° ͜ʖ ͡°)). Mono: left in the ?'s cell (the kit's centring on the mid-height runs would
+    push the lopsided hook against the cell's edge), ʕ mirrored about the cell's middle as mono.py
+    judges italics."""
+    p = glottal_stop(k)
+    if how == "inverted":
+        _, y0, _, y1 = bounds(p)
+        p = scale(p, 1, -1, 0, (y0 + y1) / 2)
+        p = translate(p, 0, bounds(k.part("o"))[1] - bounds(p)[1])
+    elif how == "reversed":
+        p = scale(p, -1, 1, k.cell / 2 - mono.ITALIC_MID * k.tan if k.mono else 0)
+    return Shape(p, base="question" if k.mono else "")
+
+
+def bilabial_click(k):
+    """ʘ: this font's O, a round dot of the period's size in the middle of its counter (at most 0.55
+    of the counter's width: Dyslexic Mono Bold's narrow counter keeps white round it). The capital's
+    size, as 10 of 12 system fonts draw it (Menlo and Arial Unicode: the o's)."""
+    O = k.part("O")
+    x0, y0, x1, y1 = biggest(O, hole=True).bounds
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    left, right = runs(O, y=cy)[:2]
+    d = min(k.dot_d, 0.55 * (right[0] - left[1]))
+    return Shape(union(O, k.dot(cx, cy, d)), base="O")
+
+
+NOSE = 0.29   # ᴥ: the nose's radius, share of the ink width
+TIP = 0.4     # ᴥ: height of the nose's point, share of the o's height
+EAR = 0.24    # ᴥ: height of the mouth's ends (centre line), share of the o's height
+
+
+def ain(k):
+    """ᴥ (the bear's muzzle in ʕ•ᴥ•ʔ): a round nose ending in a point (filled) over a mouth drawn with
+    the pen: from the point two strokes run down and out to the baseline and turn up at the ends (an
+    ω), as Arial, Tahoma, Times and Charter draw it. The o's height and 1.1 times its width (mono:
+    at most the cell less 30 each side). The mouth's pen is the stem, lighter where the cups would
+    close up (at most 0.19 of the width: Bold, Slab)."""
+    ob = bounds(k.part("o"))
+    top, W = ob[3], 1.1 * (ob[2] - ob[0])
+    if k.mono:
+        W = min(W, k.cell - 60)
+    w = min(k.stem, 0.19 * W)
+    r = NOSE * W
+    cy, yp = top - r, TIP * top
+    g = math.degrees(math.acos(min(1.0, r / (cy - yp))))   # where the point's sides leave the round
+    nose = k.fill(f"{M(0, yp)} {L(*at(0, cy, r, r, -90 + g))} {arc(0, cy, r, r, -90 + g, 270 - g)} Z")
+    xo, yo = W / 2 - w / 2, EAR * top
+    xb, yb, ym = 0.56 * xo, w / 2, yp + 0.3 * w
+    mouth = (f"{M(-xo, yo)} {cubic((-xo, yo), -65, (-xb, yb), 0)} {cubic((-xb, yb), 0, (0, ym), 62)} "
+             f"{cubic((0, ym), -62, (xb, yb), 0)} {cubic((xb, yb), 0, (xo, yo), 65)}")
+    return Shape(union(nose, k.stroke(mouth, w=w)))
+
+
+def top_half_o(k):
+    """ᵔ: the top half of this font's superscript o (its º), where the º sits, the cut ends rounded
+    with the pen (the closed happy eyes of (ᵔᴥᵔ))."""
+    o = k.part("ordmasculine")
+    _, y0, _, y1 = bounds(o)
+    return Shape(round_cut(o, "above", y=(y0 + y1) / 2))
+
+
 # -- marks
 def dotted_grave(k):
     """U+1DC0: this font's grave, a dot of its dot accent each side of it: below the upper
@@ -440,4 +559,10 @@ RECIPES = tidy({
     0x01F8: lambda k: mark_over(k, "N", "O", "Ograve"),
     0x01F9: lambda k: mark_over(k, "n", "o", "ograve"),
     0x0191: hooked_F,
+    0x0294: glottal,
+    0x0295: lambda k: glottal(k, "reversed"),
+    0x0296: lambda k: glottal(k, "inverted"),
+    0x0298: bilabial_click,
+    0x1D25: ain,
+    0x1D54: top_half_o,
 })

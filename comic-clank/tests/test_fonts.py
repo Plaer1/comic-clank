@@ -72,11 +72,22 @@ OWNER_TEXT = (
     "\uA242\uA27A\uA411\uA4A1"
 )
 
+# 1.0.1 (2026-12-04): every character of the owner's "(\u256F\u00B0\u25A1\u00B0\uFF09\u256F\uFE35 \u253B\u2501\u253B \u0361\u00B0 \u035C\u0296 \u0361\u00B0)\u0295\u00B7\u1D25\u00B7 \u0294\u0D9E", the suits, code page 437's
+# \u203C \u21A8 \u221F \u25D8, and the characters of classic text faces: \u00AF\_(\u30C4)_/\u00AF \u0CA0_\u0CA0 (\u30CE\u0CA0\u76CA\u0CA0)\u30CE\u5F61\u253B\u2501\u253B \u0CA5_\u0CA5 \u0298\u203F\u0298 \u1555( \u141B )\u1557 \u0F3C \u3064 \u25D5_\u25D5 \u0F3D\u3064
+# (\u3065\uFF61\u25D5\u203F\u203F\u25D5\uFF61)\u3065 (\u3063\u25D4\u25E1\u25D4)\u3063 \u0669(\u25D5\u203F\u25D5)\u06F6 (\u261E\uFF9F\u30EE\uFF9F)\u261E \u261C(\uFF9F\u30EE\uFF9F\u261C) (\u0E07'\u0300-'\u0301)\u0E07 \u30FD(\u00B0\u3007\u00B0)\uFF89 \u2299\uFE4F\u2299 (\u1D54\u1D25\u1D54)
+OWNER_FACES = (
+    " '()-/\u005C_\u00AF\u00B0\u00B7\u0294\u0295\u0296\u0298\u0300\u0301\u035C\u0361\u0669\u06F6"
+    "\u0CA0\u0CA5\u0D9E\u0E07\u0F3C\u0F3D\u141B\u1555\u1557\u1D25\u1D54\u203C\u203F\u21A8\u221F\u2299"
+    "\u2501\u253B\u256F\u25A1\u25D4\u25D5\u25D8\u25E1\u261C\u261E\u2660\u2661\u2662\u2663\u2664\u2665"
+    "\u2666\u2667\u3007\u3063\u3064\u3065\u30C4\u30CE\u30EE\u30FD\u5F61\u76CA\uFE35\uFE4F\uFF09\uFF61"
+    "\uFF89\uFF9F"
+)
+
 
 @pytest.mark.parametrize("path", FONTS, ids=ids)
 def test_owner_text(path):
     from pipeline import drawn
-    want = {u for u in map(ord, OWNER_TEXT)} | set(drawn.recipes())
+    want = {u for u in map(ord, OWNER_TEXT + OWNER_FACES)} | set(drawn.recipes())
     missing = want - set(TTFont(path).getBestCmap())
     assert not missing, f"{len(missing)} missing: {' '.join(f'U+{u:04X}' for u in sorted(missing)[:20])}"
 

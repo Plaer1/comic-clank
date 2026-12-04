@@ -16,11 +16,24 @@
   U+2010 ‐  HYPHEN                    (audit 2026-11-29: neighbours of present characters)
   U+2011 ‑  NON-BREAKING HYPHEN
   U+2120 ℠  SERVICE MARK
+  U+2662 ♢  WHITE DIAMOND SUIT        (1.0.1, worker WB, .clanker/futures/kaomoji.md: the white
+  U+2664 ♤  WHITE SPADE SUIT           suits, code page 437 classics, text faces)
+  U+2667 ♧  WHITE CLUB SUIT
+  U+203C ‼  DOUBLE EXCLAMATION MARK
+  U+21A8 ↨  UP DOWN ARROW WITH BASE
+  U+221F ∟  RIGHT ANGLE
+  U+25D8 ◘  INVERSE BULLET
+  U+25D4 ◔  CIRCLE WITH UPPER RIGHT QUADRANT BLACK
+  U+2299 ⊙  CIRCLED DOT OPERATOR
+  U+261C ☜  WHITE LEFT POINTING INDEX
+  U+261E ☞  WHITE RIGHT POINTING INDEX
+  U+203F ‿  UNDERTIE
 
-Built on this font's own symbols where it has a near one (⁎ its asterisk, ℗ its ©, ⊖ its ⊜,
-△ its ▲, ♡ its ♥, ❍ its ○, ❝ its “, ⦁ its •, ‐ ‑ its hyphen, ℠ its ™ with its S for the T);
-the rest drawn with its round pen: ⊀ ⊁ at its minus' stroke, ☆ ✧ at the side of its ○ (the white
-shapes' weight), ❁ with a finer pen.
+Built on this font's own symbols where it has a near one (⁎ its asterisk, ℗ its ©, ⊖ ⊙ its ⊜,
+△ its ▲, ♡ ♢ ♤ ♧ its ♥ ♦ ♠ ♣, ❍ its ○, ❝ its “, ⦁ its •, ‐ ‑ its hyphen, ℠ its ™ with its S for
+the T, ‼ its !, ↨ its ↕, ◘ its ■ and •, ◔ its ○); the rest drawn with its round pen: ⊀ ⊁ ∟ at its
+minus' stroke, ☆ ✧ at the side of its ○ (the white shapes' weight), ‿ at its stem, ❁ ☜ ☞ with a
+finer pen.
 """
 import math
 
@@ -206,20 +219,35 @@ def negated(k, succeeds):
     return Shape(p, base="less" if k.mono else "")
 
 
-def circled_minus(k):
-    """⊖: this font's ⊜ with one of its bars, drawn out to 0.6 of the ring's inside (a minus
-    reads longer than an equals' bars), set in the middle of the ring."""
+def circled(k):
+    """This font's ⊜ without its bars: (ring, its bars, middle of the ring's inside)."""
     p = k.part("uni229C")
     outer = biggest(p, hole=False)
     hole = biggest(p, hole=True)
     ring = pick(p, lambda c: c.bounds in (outer.bounds, hole.bounds))
     bars = [c for c in p.contours if c.bounds not in (outer.bounds, hole.bounds)]
-    bar = one(min(bars, key=lambda c: c.bounds[1]))
     hx0, hy0, hx1, hy1 = hole.bounds
+    return ring, bars, ((hx0 + hx1) / 2, (hy0 + hy1) / 2, hx1 - hx0)
+
+
+def circled_minus(k):
+    """⊖: this font's ⊜ with one of its bars, drawn out to 0.6 of the ring's inside (a minus
+    reads longer than an equals' bars), set in the middle of the ring."""
+    ring, bars, (cx, cy, hw) = circled(k)
+    bar = one(min(bars, key=lambda c: c.bounds[1]))
     bx0, _, bx1, _ = bounds(bar)
-    bar = widen(bar, (bx0 + bx1) / 2, max(0.0, 0.6 * (hx1 - hx0) - (bx1 - bx0)))
-    q = union(ring, put(bar, cy=(hy0 + hy1) / 2, dx=(hx0 + hx1) / 2))
+    bar = widen(bar, (bx0 + bx1) / 2, max(0.0, 0.6 * hw - (bx1 - bx0)))
+    q = union(ring, put(bar, cy=cy, dx=cx))
     return Shape(fit(k, q, outline(k)))
+
+
+def circled_dot(k):
+    """⊙: ⊖'s ring with a dot in the middle of it, a fifth of the ring's size across, as the
+    references draw it (this font's period read small as the eyes of ⊙﹏⊙ in Sans, and Dyslexic's
+    large period, 1.3 times over, filled half the ring: ◉)."""
+    ring, _, (cx, cy, _) = circled(k)
+    x0, y0, x1, y1 = bounds(ring)
+    return Shape(fit(k, union(ring, k.dot(cx, cy, 0.1 * (x1 - x0 + y1 - y0))), outline(k)))
 
 
 def white_triangle(k):
@@ -228,10 +256,140 @@ def white_triangle(k):
     return Shape(fit(k, difference(t, thin(t, outline(k))), outline(k)))
 
 
-def white_heart(k):
-    """♡: this font's ♥ hollowed out, its side at the weight of the ○."""
-    h = k.part("heart")
-    return Shape(fit(k, difference(h, thin(h, outline(k))), outline(k)))
+def white_suit(k, name):
+    """♡ ♢ ♤ ♧: this font's ♥ ♦ ♠ ♣ hollowed out, its side at the weight of the ○. The ♠'s and ♣'s
+    neck and foot, thinner than two sides, stay black."""
+    s = k.part(name)
+    return Shape(fit(k, difference(s, thin(s, outline(k))), outline(k)))
+
+
+def double_exclam(k):
+    """‼: two of this font's exclamation marks, as much white between them as one is wide, or as two
+    typed ones keep where that is less. Mono: the white shrinks to fit the cell (MARGIN each side),
+    to half a mark at least; past that both marks are narrowed."""
+    e = k.part("exclam")
+    x0, _, x1, _ = bounds(e)
+    w = x1 - x0
+    gap = min(w, k.gs["exclam"].adv - w)
+    if k.mono:
+        room = k.cell - 2 * MARGIN
+        gap = max(min(gap, room - 2 * w), 0.5 * w)
+        s = min(1.0, room / (2 * w + gap))
+        e, w, gap = scale(e, s, 1, (x0 + x1) / 2), s * w, s * gap
+    return Shape(union(e, translate(e, w + gap)))
+
+
+def updown_base(k):
+    """↨ (code page 437): this font's ↕ with a bar under it, as high as the ↕. The arrow made smaller
+    to give the bar room (its strokes grown back; shortening the shaft instead ran the heads together
+    at Bold); the bar as heavy as the shaft and as wide as the heads, 0.75 of the shaft's weight
+    under the lower head. Mono: scaled into the cell the same way (the font's own ↕ runs out of it)."""
+    p = k.part("arrowupdn")
+    x0, y0, x1, y1 = bounds(p)
+    a, b = runs(p, y=(y0 + y1) / 2)[0]
+    s = b - a
+    f = (y1 - y0 - 1.75 * s) / (y1 - y0)
+    p = embolden(scale(p, f, f, (x0 + x1) / 2, y1), (1 - f) * s / 2)
+    x0, _, x1, _ = bounds(p)
+    bar = k.stroke(f"{M(x0 + s / 2, y0 + s / 2)} {L(x1 - s / 2, y0 + s / 2)}", w=s)
+    return Shape(fit(k, union(p, bar), s))
+
+
+def centred(k, p):
+    """Shape(p); mono: p in the middle of the cell by its ink box, as mono.py judges an italic cell
+    (the kit centres on the ink at mid-height, which pushes lopsided ink such as ∟'s against the
+    cell edge), kept there by drawing it on the period (as ⊀ ⊁ are on the <: only its advance)."""
+    if not k.mono:
+        return Shape(p)
+    x0, _, x1, _ = bounds(p)
+    return Shape(translate(p, k.cell / 2 - ITALIC_MID * k.tan - (x0 + x1) / 2), base="period")
+
+
+def right_angle(k):
+    """∟: a right angle drawn with the pen at the minus' stroke, as high as the x-height and as wide
+    (mono: the cell less MARGIN each side at most)."""
+    w = op_stroke(k)
+    a = min(k.xh, k.cell - 2 * MARGIN) if k.mono else k.xh
+    return centred(k, k.stroke(f"{M(w / 2, k.xh - w / 2)} {L(w / 2, w / 2)} {L(a - w / 2, w / 2)}", w=w))
+
+
+def inverse_bullet(k):
+    """◘ (code page 437): this font's ■ with its • cut out of the middle."""
+    sq = k.part("filledbox")
+    cx, cy = mid(sq)
+    return Shape(difference(sq, put(k.part("bullet"), cy=cy, dx=cx)))
+
+
+def circle_quarter(k):
+    """◔: this font's ○ with the upper right quarter of its inside filled, split at the middle of
+    the inside as its ◐ ◑ ◒ ◓ are."""
+    c = k.part("circle")
+    hole = biggest(c, hole=True)
+    hx0, hy0, hx1, hy1 = hole.bounds
+    white = difference(one(hole), rect((hx0 + hx1) / 2, (hy0 + hy1) / 2, hx1 + 10, hy1 + 10))
+    return Shape(difference(one(biggest(c, hole=False)), white))
+
+
+# ☞ ☜, drawn on a grid of pen centres (u, v): v 0 to 1 from the hand's lowest pen centre to its
+# highest, u in the same unit from the cuff's right edge. As Apple Symbols draws ☞: the wrist from the
+# cuff up over the back of the hand to the index finger, three curled fingers stacked under the
+# finger, the thumb across them. Each run is smooth; runs meet at corners (the knuckles' notches).
+# The finger runs from the middle finger's notch (1.04, 0.71) to its tip and back along v 0.97.
+HAND_W = 1.8                                       # proportional: ink width in hand heights
+HAND_CUFF = 0.2                                    # the cuff's width, in hand heights
+HAND = dict(
+    bottom=[(-0.08, 0.24), (0.22, 0.12), (0.45, 0.03), (0.64, 0.0), (0.9, 0.0), (1.06, 0.07), (1.07, 0.17), (0.96, 0.24)],
+    ring=[(0.96, 0.24), (1.1, 0.28), (1.13, 0.37), (1.0, 0.45)],
+    middle=[(1.0, 0.45), (1.15, 0.5), (1.17, 0.61), (1.04, 0.71)],
+    top=[(0.78, 0.97), (0.52, 1.0), (0.24, 0.89), (-0.08, 0.8)],
+    thumb=[(0.3, 0.92), (0.38, 0.75), (0.52, 0.67), (0.76, 0.66), (0.93, 0.67), (1.04, 0.71)],
+    creases=[[(1.0, 0.45), (0.88, 0.43)], [(0.96, 0.24), (0.83, 0.21)]],
+)
+
+
+def index_hand(k, left=False):
+    """☞ (☜ mirrored): a white pointing hand (HAND) drawn with a finer pen than the ○'s (three
+    quarters of its side, at most 0.12 of the hand's height, so the white between the knuckles stays
+    open at Bold and in Slab), a black cuff at the wrist; as high as the ○ and HAND_W heights wide,
+    on the ○'s middle. Mono: the cell less MARGIN each side wide and 1.5 times less high, so the
+    finger still reaches out past the curled fingers."""
+    c = bounds(k.part("circle"))
+    H = c[3] - c[1]
+    W = HAND_W * H
+    if k.mono:
+        W = k.cell - 2 * MARGIN
+        H = min(H, W / 1.5)
+    w = min(0.75 * outline(k), 0.12 * H)
+    h = H - w
+    cw = HAND_CUFF * H
+    pt = lambda q: (cw + q[0] * h, w / 2 + q[1] * h)  # noqa: E731
+    run = lambda n: k.spline(*[pt(q) for q in HAND[n]]).split(" ", 3)[3]  # noqa: E731  (no "M x y")
+    tip, r = (W - w / 2 - cw) / h - 0.13, 0.13      # the finger tip's middle and radius, in u and v
+    d = (f"{M(*pt(HAND['bottom'][0]))} {run('bottom')} {run('ring')} {run('middle')} {L(*pt((tip, 0.71)))} "
+         f"{arc(*pt((tip, 0.84)), r * h, r * h, -90, 90)} {L(*pt(HAND['top'][0]))} {run('top')} Z")
+    lines = [k.spline(*[pt(q) for q in q_]) for q_ in [HAND["thumb"]] + HAND["creases"]]
+    p = union(k.stroke(d, *lines, w=w), rect(0, pt((0, 0.06))[1], cw, pt((0, 0.98))[1], w / 2))
+    if left:
+        p = scale(p, -1, 1, W / 2)
+    return centred(k, translate(p, 0, (c[1] + c[3] - H) / 2))
+
+
+def undertie(k):
+    """‿: a shallow circular arc open upward, drawn with the pen at the stem: 1.1 times as wide as
+    this font's o (mono: the cell less MARGIN each side at most), its centre line sagging a quarter of
+    the chord between the pen's ends, its ink bottom on the baseline (the smile of ◕‿◕; ᴗ is the o's
+    whole lower half)."""
+    w = k.stem
+    ox0, _, ox1, _ = bounds(k.part("o"))
+    W = 1.1 * (ox1 - ox0)
+    if k.mono:
+        W = min(W, k.cell - 2 * MARGIN)
+    c = W - w
+    sag = 0.25 * c
+    R = (c * c / 4 + sag * sag) / (2 * sag)
+    half = math.degrees(math.asin(c / 2 / R))
+    cy = w / 2 + R
+    return Shape(k.stroke(f"{M(*at(0, cy, R, R, 270 - half))} {arc(0, cy, R, R, 270 - half, 270 + half)}", w=w))
 
 
 def size(k):
@@ -460,7 +618,7 @@ RECIPES = tidy({
     0x2296: circled_minus,
     0x25B3: white_triangle,
     0x2606: white_star,
-    0x2661: white_heart,
+    0x2661: lambda k: white_suit(k, "heart"),
     0x2727: four_star,
     0x2741: florette,
     0x274D: shadowed_circle,
@@ -469,4 +627,16 @@ RECIPES = tidy({
     0x2010: hyphen,
     0x2011: hyphen,
     0x2120: service_mark,
+    0x2662: lambda k: white_suit(k, "diamond"),
+    0x2664: lambda k: white_suit(k, "spade"),
+    0x2667: lambda k: white_suit(k, "club"),
+    0x203C: double_exclam,
+    0x21A8: updown_base,
+    0x221F: right_angle,
+    0x25D8: inverse_bullet,
+    0x25D4: circle_quarter,
+    0x2299: circled_dot,
+    0x203F: undertie,
+    0x261C: lambda k: index_hand(k, left=True),
+    0x261E: index_hand,
 })

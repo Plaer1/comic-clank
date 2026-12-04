@@ -8,6 +8,8 @@
   U+056E ծ  ARMENIAN SMALL LETTER CA
   U+1368 ፨  ETHIOPIC PARAGRAPH SEPARATOR
   U+1557 ᕗ  CANADIAN SYLLABICS FO
+  U+1555 ᕕ  CANADIAN SYLLABICS FI        (ᕗ turned a quarter turn left; worker WD, .clanker/futures/kaomoji.md)
+  U+141B ᐛ  CANADIAN SYLLABICS NASKAPI WAA (this font's ᐊ and two dots; worker WD)
 
 Proportions read off the macOS references by eye (Helvetica, SF Georgian and Arial Unicode for
 Georgian, Helvetica Neue and SF Georgian for Mtavruli, SF Armenian, Noto Sans Armenian and
@@ -17,8 +19,10 @@ round pen.
 """
 import math
 
+from ..geom import Path, intersect, is_empty, offset
+from ..mono import ITALIC_MID, _runs
 from .eastasia import arc, dense
-from .kit import Shape, bounds, union
+from .kit import Shape, bounds, translate, union
 
 
 MTAVRULI_WIDE = 1.09   # Ლ against ლ (Helvetica Neue, SF Georgian)
@@ -151,6 +155,81 @@ def fo(k):
     return Shape(k.stroke(arms, k.ellipse(ox, oy, r, r), w=w))
 
 
+def _in_cell(k, p):
+    """Mono: p centred on its ink box in the cell and drawn on the space, so the kit leaves it there (the kit centres
+    the ink at mid height, which pushes ᕕ's foot against the cell edge); italic: slanted about mono.ITALIC_MID, as
+    the kit slants spacing glyphs. Proportional: the kit spaces it."""
+    if not k.mono:
+        return Shape(p)
+    x0, _, x1, _ = bounds(p)
+    space = k.gs.by_unicode()[0x20]
+    return Shape(translate(p, (k.cell - x0 - x1) / 2 - ITALIC_MID * k.tan), base=space)
+
+
+def fi(k):
+    """ᕕ ᕗ turned a quarter turn to the left, as Euphemia UCAS and Noto Sans Canadian Aboriginal draw it (syllabics
+    turn their letters, they do not mirror them): a chevron pointing up; its left arm runs into a closed loop at the
+    bottom left, its right arm stands on the baseline at the right. ᕗ's pen, box, loop and white; in a mono cell
+    the loop is smaller, as there it sits beside the foot and the arm (ᕗ's sits over its foot)."""
+    C, w = k.cap, dense(k)
+    W = 0.98 * C
+    R = max(0.25 * C, w + 0.08 * C)                             # the loop, ink radius: its counter stays open
+    if k.mono:
+        W = min(W, _width(k, "O") - 16)
+        R = min(R, max(0.265 * W, w + 0.05 * C))                # Euphemia UCAS: the loop 0.53 of the width across
+    ox, oy, r = R, R - 0.02 * C, R - w / 2                      # dips under the baseline as ᕗ's loop rises over the cap height
+    ay = 1.02 * C - w / 2                                       # apex, as high as ᕗ's loop
+    bx, by = W - w / 2, w / 2                                   # foot of the right arm
+
+    def clear(ax):  # white between the loop and the right arm
+        ux, uy = bx - ax, by - ay
+        L = math.hypot(ux, uy)
+        return abs((ox - ax) * uy - (oy - ay) * ux) / L - R - w / 2
+    ax = 0.43 * W                                               # Euphemia UCAS: the apex 0.43 of the width from the left
+    while ax < 0.62 * W and clear(ax) < 0.06 * C:
+        ax += 5
+    D = math.hypot(ax - ox, ay - oy)
+    t = math.atan2(ay - oy, ax - ox) + math.acos(r / D)         # where the left arm meets the loop, on its tangent
+    tx, ty = ox + r * math.cos(t), oy + r * math.sin(t)
+    arms = f"M {bx:.1f} {by:.1f} L {ax:.1f} {ay:.1f} L {tx:.1f} {ty:.1f}"
+    return _in_cell(k, k.stroke(arms, k.ellipse(ox, oy, r, r), w=w))
+
+
+def _cap_dot(k):
+    """This font's dot over a capital (the top contour of its Ė), centred on x = 0, y = 0; its centre height and
+    its height."""
+    best = None
+    for c in k.part(k.gs.by_unicode()[0x0116]).contours:
+        if best is None or c.bounds[1] > best.bounds[1]:
+            best = c
+    q = Path()
+    best.draw(q.getPen())
+    x0, y0, x1, y1 = bounds(q)
+    return translate(q, -(x0 + x1) / 2, -(y0 + y1) / 2), (y0 + y1) / 2, y1 - y0
+
+
+def waa(k):
+    """ᐛ this font's own ᐊ with two dots (Euphemia UCAS): the long-vowel dot over ᐊ's upright right side (inside its
+    ink: the corner), as high over ᐊ as Ė's dot is over the capital height; Naskapi's w dot at the upper left, 0.285
+    of the width in, its top on ᐊ's top; where that leaves less white to the slanted side than Noto's 0.55 of the dot
+    (heavy weights), moved out square to that side until it does.
+    Spaced as drawn glyphs are, not on ᐊ's own place: the font's ᐊ sits off centre in its advance (Mono Bold Italic:
+    3 units over the cell's right edge)."""
+    a = k.gs.by_unicode()[0x140A]
+    tri = k.part(a)
+    x0, y0, x1, y1 = bounds(tri)
+    dot, dy, dh = _cap_dot(k)
+    dx1 = bounds(dot)[2]
+    side = _runs(tri, (y0 + y1) / 2)[-1]                       # ᐊ's right side at mid height
+    p = union(tri, translate(dot, min((side[0] + side[1]) / 2, x1 - dx1), y1 + dy - k.cap))
+    xw, yw = x0 + 0.285 * (x1 - x0), y1 - dh / 2
+    nx, ny = -(y1 - y0) / 2, x1 - x0                            # square to the slanted side, outwards
+    n = math.hypot(nx, ny)
+    while not is_empty(intersect(offset(translate(dot, xw, yw), 0.55 * dh), tri)):
+        xw, yw = xw + 5 * nx / n, yw + 5 * ny / n
+    return _in_cell(k, union(p, translate(dot, xw, yw)))
+
+
 RECIPES = {
     0x10D0: an,
     0x10DA: las,
@@ -160,4 +239,6 @@ RECIPES = {
     0x1C9A: lambda k: las(k, mtavruli=True),
     0x1368: paragraph,
     0x1557: fo,
+    0x1555: fi,
+    0x141B: waa,
 }

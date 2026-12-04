@@ -21,6 +21,7 @@ Gaps that must stay open are set in pen widths or checked on the drawing (two pa
 hole kept), so every weight keeps the same pieces and holes. In mono a glyph is drawn as wide as
 the cell allows once the kit has placed it (_fit).
 """
+from .eastasia import centred
 from .kit import Shape, bounds, fliph, intersect, rect, union
 
 K = 0.5523           # cubic handle for a quarter circle
@@ -187,13 +188,14 @@ def _ang_khang(k, room):
 
 def ang_khang(k):
     """༼: tall bracket: a foot curling left, the stem, a round shoulder and short ledge, then the
-    onion dome's left half: up from the ledge, bulging right, then up again to a point."""
-    return Shape(_fit(k, k.stem, lambda room: _ang_khang(k, room)))
+    onion dome's left half: up from the ledge, bulging right, then up again to a point. Mono: centred
+    in the cell by its ink box (the kit's mid-height centring left it 55-72 units off the middle)."""
+    return centred(k, _fit(k, k.stem, lambda room: _ang_khang(k, room)), wide=False)
 
 
 def ang_khang_r(k):
     """༽: the left bracket turned over."""
-    return Shape(fliph(ang_khang(k).path))
+    return centred(k, fliph(_fit(k, k.stem, lambda room: _ang_khang(k, room))), wide=False)
 
 
 def _pen(draw, ok, w):

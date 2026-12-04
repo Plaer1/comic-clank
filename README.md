@@ -1,8 +1,8 @@
-# Comic Clank · 1.0
+# Comic Clank · 1.0.1
 
 <img src="comic-clank/docs/img/hero.png" alt="An Open Clank window: the ten families in a sidebar, the name Comic Clank in color over the line “there is a war going on for your mind”, and a line of code with ligatures." width="100%">
 
-Comic Clank is a comic-hand type family that takes itself just seriously enough: friendly letters for prose, a coding font with every Fira Code ligature, and a Dyslexic cut for readers who want the letters harder to mix up. Ten families, 100 fonts, 1799 characters in every font. Open source under the SIL Open Font License 1.1.
+Comic Clank is a comic-hand type family that takes itself just seriously enough: friendly letters for prose, a coding font with every Fira Code ligature, and a Dyslexic cut for readers who want the letters harder to mix up. Ten families, 100 fonts, 1840 characters in every font. Open source under the SIL Open Font License 1.1.
 
 [Get the fonts](#get-the-fonts) · [See the families](#ten-families-one-hand) · [Code](#for-code) · [Reading](#for-reading) · [Languages](#languages-marks-and-the-eye) · [Build from source](#build-from-source)
 
@@ -49,7 +49,7 @@ Latin with its accents, Cyrillic, Greek including polytonic, all 112 combining m
 
 ![Languages window: Latin, Cyrillic, Greek, stacked marks and symbols, characters drawn here, and the two eyes.](comic-clank/docs/img/world.png)
 
-Every font has the same 1799 characters. 90 of them are drawn from each font's own strokes (88 are in no upstream font, Ḿ ḿ are in Comic Neue's italics only): IPA letters and symbols, Georgian ა ლ with their capitals Ა Ლ, Armenian Ծ ծ, and single characters and signs from kana, Hangul, Yi, Ethiopic, Canadian syllabics, Tibetan, Devanagari, Bengali, Gurmukhi, Tamil, Telugu, Kannada, Lao and Arabic. They are the characters of one test text and their case partners, not those scripts in full.
+Every font has the same 1840 characters. 131 of them are drawn from each font's own strokes (120 are in no upstream font; 9 are only in OpenDyslexic, which the build uses as a shape guide; Ḿ ḿ are in Comic Neue's italics only): IPA letters and symbols, Georgian ა ლ with their capitals Ა Ლ, Armenian Ծ ծ, the white suits ♢ ♤ ♧, code page 437's ‼ ↨ ∟ ◘, the CJK ideographs 益 彡, and single characters and signs from kana, Hangul, Yi, Ethiopic, Canadian syllabics, Tibetan, Devanagari, Bengali, Gurmukhi, Tamil, Telugu, Kannada, Sinhala, Thai, Lao and Arabic. They are the characters of two test texts, their case partners and classic text faces such as `( ͡° ͜ʖ ͡°)`, `ʕ•ᴥ•ʔ`, `¯\_(ツ)_/¯`, `ಠ_ಠ` and `(╯°□°）╯︵ ┻━┻`, not those scripts in full.
 
 ## Get the fonts
 

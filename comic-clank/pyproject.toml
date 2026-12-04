@@ -1,6 +1,6 @@
 [project]
 name = "comic-clank"
-version = "1.0.0"
+version = "1.0.1"
 description = "Comic Clank font family: Sans, Serif, Mono, Serif Mono, Dyslexic, Dyslexic Mono, Serif Dyslexic, Serif Dyslexic Mono, Slab, Slab Serif"
 requires-python = ">=3.11,<3.14"
 dependencies = [

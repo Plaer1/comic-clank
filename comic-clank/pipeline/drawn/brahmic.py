@@ -1,4 +1,5 @@
-"""pipeline/drawn recipes: Devanagari, Bengali, Gurmukhi, Tamil, Telugu, Kannada, Lao. OWNER: worker KD (.clanker/futures/coverage.md).
+"""pipeline/drawn recipes: Devanagari, Bengali, Gurmukhi, Tamil, Telugu, Kannada, Sinhala, Thai, Lao.
+OWNERS: worker KD (.clanker/futures/coverage.md), worker WD (.clanker/futures/kaomoji.md).
 
   U+0942  ू  DEVANAGARI VOWEL SIGN UU
   U+0943  ृ  DEVANAGARI VOWEL SIGN VOCALIC R
@@ -11,6 +12,10 @@
   U+0CC3  ೃ  KANNADA VOWEL SIGN VOCALIC R
   U+0EB6  ຶ  LAO VOWEL SIGN Y
   U+0EBB  ົ  LAO VOWEL SIGN MAI KON
+  U+0CA0  ಠ  KANNADA LETTER TTHA          (worker WD)
+  U+0CA5  ಥ  KANNADA LETTER THA           (worker WD)
+  U+0D9E  ඞ  SINHALA LETTER KANTAJA NAASIKYAYA (worker WD)
+  U+0E07  ง  THAI CHARACTER NGO NGU       (worker WD)
 
 Each shape is a centre line traced by eye from the macOS reference (Sangam MN, Kohinoor Telugu)
 and drawn with this font's round pen: marks with the accents' pen (k.t), letters with the stem.
@@ -22,7 +27,8 @@ base. Marks below stay inside the 330 units under k.BELOW (ink above -400).
 import math
 
 from ..geom import Path
-from .kit import Shape, bounds, scale, union
+from .eastasia import dense
+from .kit import Shape, bounds, intersect, rect, scale, union
 
 MARK = (45.0, 144.0)     # the accents' pen: lightest (Dyslexic Light) and heaviest (Slab) of the families
 LETTER = (54.0, 180.0)   # the stems, the same
@@ -296,6 +302,200 @@ def lao_mai_kon(k):
     return union(loop, arch)
 
 
+# -- Kannada ಠ ಥ (Kannada Sangam MN, Kannada MN; worker WD) --------------------------------------
+# Both hang from the talakattu: a flat bar that is the body's top, running on at the right into a hook that rises
+# and turns back over the bar. HOOK: Kannada Sangam MN's centre line from the bar's end, in units of the hook's rise.
+HOOK = [(0, 0), (0.219, 0.005), (0.423, 0.092), (0.587, 0.245), (0.663, 0.449), (0.658, 0.617), (0.612, 0.729),
+        (0.5, 0.908), (0.439, 1.0)]
+
+
+def _kan_frame(k, w):
+    """(bar, body bottom, hook rise), centre lines: the bar's top where ఠ's body ends (x-height + 12), the body's ink
+    down to -8 as ఠ's; the hook rises 0.83 of the body's half-height (Sangam MN), and at least 1.3 pens, so the white
+    between its end and the bar stays open at heavy weights."""
+    yb, y0 = k.xh + 12 - w / 2, -8 + w / 2
+    return yb, y0, max(0.415 * (yb - y0), 1.3 * w)
+
+
+def _talakattu(k, x0, x1, yb, h, w, sx=1.0):
+    """The bar from x0 to x1 at height yb, then the hook (its width times sx)."""
+    pts = [(x0, yb), ((x0 + x1) / 2, yb)] + [(x1 + h * dx * sx, yb + h * dy) for dx, dy in HOOK]
+    return k.stroke(k.spline(*pts), w=w)
+
+
+def kan_ttha(k):
+    """ಠ ఠ's ring and dot, its top the talakattu's bar; 1.05 times as wide as high on the centre line (Sangam MN)."""
+    w = k.stem
+    yb, y0, h = _kan_frame(k, w)
+    ry, cy = (yb - y0) / 2, (yb + y0) / 2
+
+    def build(sx):
+        rx = (1.05 * ry + 0.4 * max(0.0, w - 75)) * sx
+        body = k.stroke(k.ellipse(0, cy, rx, ry), w=w)
+        d = min(k.dot_d, 2 * (rx - w / 2) - 60, 2 * (ry - w / 2) - 60)
+        return union(union(body, _talakattu(k, -rx, 0.705 * rx, yb, h, w, sx)), k.dot(0, cy, d))
+    return _cell(k, build)
+
+
+# ಥ's body: a ring pinched up at the bottom into a cusp between two lobes. Kannada Sangam MN's centre line, from the
+# cusp round the left lobe and up to the top middle (u: of the half-width, v: of the height); the right is its mirror.
+THA_L = [(0, 0.216), (-0.076, 0.162), (-0.171, 0.088), (-0.297, 0.024), (-0.488, 0), (-0.692, 0.035), (-0.866, 0.13),
+         (-0.976, 0.278), (-1, 0.428), (-0.96, 0.584), (-0.85, 0.738), (-0.692, 0.865), (-0.486, 0.949), (-0.265, 0.99),
+         (0, 1)]
+
+
+def _drop(k, x, tip, d):
+    """A drop hanging with its point up at `tip`: a dot d across, drawn out to 1.57 d long (Sangam MN), the point
+    rounded off at 0.12 d."""
+    R, rt = d / 2, 0.12 * d
+    yb, yt = tip - 1.57 * d + R, tip - rt
+    c = (R - rt) / (yt - yb)
+    s = math.sqrt(1 - c * c)
+    hull = (f"M {x - R * s:.1f} {yb + R * c:.1f} L {x - rt * s:.1f} {yt + rt * c:.1f} "
+            f"L {x + rt * s:.1f} {yt + rt * c:.1f} L {x + R * s:.1f} {yb + R * c:.1f} Z")
+    return union(union(k.dot(x, yb, d), k.dot(x, yt, 2 * rt)), k.fill(hull))
+
+
+def kan_tha(k):
+    """ಥ the body pinched up into a cusp between two lobes, a dot over the cusp, a drop under it (Kannada Sangam MN,
+    Kannada MN), the talakattu over it; the body 1.34 times as wide as high (centre line, Sangam MN). The dot sits as
+    high as ಠ's unless the cusp needs the room. A heavy pen lowers the cusp (keeping it 0.3 pen over the lobes) and
+    lets the dot fill more of the counter, as Kannada Sangam MN Bold and Noto Sans Kannada Black do; the drop is 0.87
+    of the font's dot (Sangam MN), however small the dot has to be, and no more than 0.2 of the x-height across (a
+    little more for a heavy pen), so Dyslexic's large dots do not make a long tear."""
+    w = k.stem
+    yb, y0, h = _kan_frame(k, w)
+    H = yb - y0
+    vc = max(0.216 * H - 0.35 * max(0.0, w - 80), 0.3 * w) / H        # the cusp's height, of the body's
+    g = 30 - 0.05 * min(100.0, max(0.0, w - 80))                    # white round the dot: 30, 25 at the heaviest pen
+    cusp_top, counter_top = y0 + vc * H + w / 2, yb - w / 2
+    d = min(k.dot_d, counter_top - cusp_top - 2 * g)
+    yd = max((yb + y0) / 2, cusp_top + g + d / 2)
+
+    def build(sx):
+        a = (0.668 * H + 0.4 * max(0.0, w - 75)) * sx
+        half = [(u * a, y0 + (v * vc / 0.216 if i < 5 else v) * H) for i, (u, v) in enumerate(THA_L)]   # cusp to lobe
+        # one closed stroke, the cusp a corner: an open one ending where it starts, or two halves joined, came out
+        # with the counter filled at some weights (Slab Regular, Slab Italic)
+        right = k.spline(*[(-x, y) for x, y in reversed(half)])
+        body = k.stroke(k.spline(*half) + " " + right[right.index("C"):] + " Z", w=w)
+        notch = bounds(intersect(body, rect(-1, -400, 1, y0 + vc * H)))[1]
+        p = union(body, _talakattu(k, -a, 0.711 * a, yb, h, w, sx))
+        dd = min(0.87 * k.dot_d, 0.2 * k.xh + 0.25 * max(0.0, w - 75))   # Sangam MN: 0.2 of the x-height across
+        return union(union(p, k.dot(0, yd, d)), _drop(k, 0, notch - (0.5 * w + 10), dd))
+    return _cell(k, build)
+
+
+# -- Thai ง (Thonburi, Ayuthaya; worker WD) ------------------------------------------------------
+def thai_ngo(k):
+    """ง a closed loop at the top right whose right side runs down as the stem to the baseline; from the stem's foot
+    an arm rises to the left, bowed a little up (Thonburi). As tall as the o, 0.72 of the x-height wide (Thonburi
+    0.69, Ayuthaya 0.75), the arm's end 0.59 of the x-height up. Pen dense(k), the loop ᕗ's way: it grows with the
+    pen so its white stays open (0.07 of the x-height round at the lightest pen, 0.045 at the heaviest, as Thonburi
+    Bold's shrinks). The arm stays 0.25 pen + 10 clear of the loop: a heavy pen flattens it, its end coming down to
+    0.45 of the x-height at most, then the letter widens; all of it grows smoothly with the pen."""
+    w, xh = dense(k), k.xh
+    top = bounds(k.part("o"))[3]
+    f = _f(w, (54.0, 128.0))                                       # dense(k): Sans Light to Dyslexic Bold
+    R = max(0.19 * xh, w + (0.07 - 0.025 * f) * xh)                # the loop, ink radius
+    r = R - w / 2
+    A, D = top - R - w / 2, R + w / 2 + 0.25 * w + 10              # the loop's middle over the foot; its clearance
+    W, ye = 0.72 * xh, 0.59 * xh
+    L = math.hypot(W - w, ye - w / 2)
+    a = math.acos(min(1.0, (D + 0.03 * L) / math.hypot(A, r))) - math.atan2(r, A)   # the steepest arm that stays clear
+    ye = min(ye, w / 2 + (W - w) * math.tan(a))
+    if ye < 0.45 * xh:
+        ye = 0.45 * xh
+        W = w + (ye - w / 2) / math.tan(a)
+    xs = W - w / 2                                                 # the stem's centre line
+    ly = top - R
+    x0, y0, x1, y1 = xs, w / 2, w / 2, ye                          # the arm, from the foot to its end
+    bow = (0.5 * (x0 + x1) + 0.03 * (y1 - y0), 0.5 * (y0 + y1) + 0.03 * (x0 - x1))   # Thonburi: 0.03 of the chord up
+    stem = f"M {xs:.1f} {ly:.1f} L {xs:.1f} {w / 2:.1f}"
+    # stroked one by one and joined: in one k.stroke the union of the raw strokes cut the foot flat (Sans Regular
+    # Italic: 91299 square units for 91829)
+    loop, arm = k.stroke(k.ellipse(xs - r, ly, r, r), w=w), k.stroke(k.spline((x0, y0), bow, (x1, y1)), w=w)
+    return union(union(loop, k.stroke(stem, w=w)), arm)
+
+
+# -- Sinhala ඞ (Sinhala Sangam MN, Sinhala MN; worker WD) ----------------------------------------
+# Two strokes that end together in the short stem between the lobes. The arc: from its free end at the upper left,
+# over the top, down the right side, round the right lobe and up into the stem. The bowl: from the curl's top (the
+# curl: a closed loop at the left) the upper bowl's top runs right, down the bowl's right side over the stem, back
+# left as the waist bar, down the lower bowl's left side, round the left lobe and up into the stem. Sinhala Sangam
+# MN's centre lines, x of the width of the centre lines, y of their height (both 0..1): NGA_ARC_TOP the arc's left
+# half (y under the top, of the free end's), NGA_ARC the rest; NGA_UP the upper bowl (y from the waist bar, 0, to the
+# bowl's top, 1); NGA_WAIST how far the waist falls under the bar to the left; NGA_LOW the lower bowl and left lobe.
+NGA_ARC_TOP = [(0.0, 1.0), (0.079, 0.616), (0.196, 0.279), (0.313, 0.074), (0.438, 0.0)]
+NGA_ARC = [(0.584, 0.988), (0.719, 0.939), (0.836, 0.857), (0.926, 0.736), (0.981, 0.608), (1.0, 0.483), (0.994, 0.375),
+           (0.967, 0.254), (0.913, 0.141), (0.836, 0.062), (0.751, 0.015), (0.656, 0.0), (0.584, 0.009), (0.521, 0.043),
+           (0.48, 0.096), (0.458, 0.141)]
+NGA_UP = [(0.215, 1.01), (0.322, 0.96), (0.412, 0.825), (0.466, 0.598), (0.48, 0.359), (0.466, 0.147), (0.431, 0.028),
+          (0.367, 0.0), (0.304, 0.0), (0.255, 0.0)]
+NGA_WAIST = [(0.255, 0.0), (0.151, 0.021), (0.067, 0.067), (0.0, 0.14), (0.0, 0.193)]
+NGA_LOW = [(0.0, 0.183), (0.04, 0.093), (0.108, 0.032), (0.198, 0.0), (0.25, 0.0), (0.331, 0.013), (0.399, 0.058),
+           (0.44, 0.111), (0.457, 0.149)]
+# (lightest pen, heaviest): the waist bar, the upper bowl's top, the stem's top (of the height); the upper bowl's
+# right side (of the width). Sinhala Sangam MN Bold keeps its Regular's levels and thins its bars; a round pen cannot,
+# so a heavy pen takes the waist bar down and the upper bowl's top with it.
+NGA_LIGHT, NGA_HEAVY = (0.435, 0.686, 0.171, 0.48), (0.33, 0.62, 0.05, 0.55)
+
+
+def _lerp(pts, x):
+    """y of the polyline pts at x."""
+    for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
+        if min(xa, xb) <= x <= max(xa, xb) and xa != xb:
+            return ya + (yb - ya) * (x - xa) / (xb - xa)
+    return pts[0][1] if x >= pts[0][0] else pts[-1][1]
+
+
+def sin_nga(k):
+    """ඞ (the Among Us letter) on the font's capitals: from the o's bottom to the O's top, 0.85 as wide as high
+    (Sinhala Sangam MN reaches 4 % over its cap height, its upper bowl on its x-height; Sinhala MN 3 % over). The curl
+    sits on the waist bar, as in Sinhala Sangam MN Bold (its Regular leaves a hairline), so no pen welds it at some
+    weights only: the upper bowl's white is a closed counter. The curl fills the upper bowl's height, its hole at least
+    0.2 pen + 5 high; the arc's free end rises where it would come nearer the curl than 0.25 pen + 10; the upper bowl
+    widens where the curl needs room beside it. Pen: tam_i's, which grows slower than the stem past 88 (72 in a mono
+    cell)."""
+    w = min(k.stem, 72 + 0.25 * (k.stem - 72) if k.mono else 88 + 0.3 * max(0.0, k.stem - 88))
+    yb, yt = bounds(k.part("o"))[1], bounds(k.part("O"))[3]
+    B, S = yb + w / 2, yt - yb - w
+    f = min(1.0, max(0.0, (w / S - 0.086) / (0.2 - 0.086)))
+    yw, yu, ys, xu = (a + (b - a) * f for a, b in zip(NGA_LIGHT, NGA_HEAVY))
+    v = yw / 0.435                                              # the lower bowl and the waist come down with the bar
+    Y = lambda y: B + y * S  # noqa: E731
+
+    def build(sx):
+        Wc = (0.85 * (yt - yb) - w) * sx
+        rx = (w + max(18.0, 0.2 * w)) / 2
+        for _ in range(3):                                      # the curl's width and where it meets the waist
+            wy = Y(yw - v * _lerp(NGA_WAIST, rx / Wc))
+            ry = max(0.5 * (Y(yu) - wy - 0.6 * w), w / 2 + 0.1 * w + 2.5)
+            rx = max(0.86 * ry, (w + max(18.0, 0.2 * w)) / 2)
+        cy = wy + 0.6 * w + ry
+        top_u = cy + ry                                         # the upper bowl's top: the curl's top
+        reach = max(rx, ry) + w + 0.25 * w + 10                 # the arc's free end keeps this from the curl's middle
+        ye = max(Y(0.81), cy + math.sqrt(max(0.0, reach ** 2 - rx ** 2)))
+        X = max(xu * Wc, 2 * rx + 1.5 * w + max(25.0, 0.25 * w))  # the upper bowl's right side
+        xm = min(X - 0.023 * Wc, 0.5 * Wc)                      # the stem
+        stem = min(Y(ys), Y(yw) - 1.3 * w - 10)                 # the stem's top, clear of the waist bar
+        shift = lambda x, x0: x + (xm - 0.457 * Wc) * max(0.0, min(1.0, (x0 - x) / (x0 - 0.457 * Wc)))  # noqa: E731
+        T = B + S
+        h = (stem - B) / S / 0.171                              # the lobes rise into the stem as far as it is high
+        arc = ([(x * Wc, T - d * (T - ye)) for x, d in NGA_ARC_TOP]
+               + [(shift(x * Wc, 0.656 * Wc), Y(h * y)) if x < 0.656 and y < 0.2 else (x * Wc, Y(y))
+                  for x, y in NGA_ARC])
+        up = [((x - 0.48) * Wc + X, Y(yw) + t * (top_u - Y(yw))) for x, t in NGA_UP]
+        waist = [(x * Wc, Y(yw - v * d)) for x, d in NGA_WAIST[1:]]
+        low = [(shift(x * Wc, 0.25 * Wc), Y(h * y)) if x > 0.25 else (x * Wc, Y(v * y)) for x, y in NGA_LOW]
+        bowl = k.spline((rx, top_u), *up, *waist, *low, (xm, stem))
+        # stroked one by one and joined: in one k.stroke the union of the raw strokes loses the arc (Serif Dyslexic
+        # Mono Regular: 116205 square units for 234024)
+        curl = k.stroke(k.ellipse(rx, cy, rx, ry), w=w)
+        return union(union(curl, k.stroke(bowl, w=w)), k.stroke(k.spline(*arc, (xm, stem)), w=w))
+    return _cell(k, build)
+
+
 def _above(fn):
     return lambda k: k.top(_dust(fn(k)))
 
@@ -320,4 +520,8 @@ RECIPES = {
     0x0CC3: _spacing(kan_vocalic_r),
     0x0EB6: _above(lao_y),
     0x0EBB: _above(lao_mai_kon),
+    0x0CA0: _spacing(kan_ttha),
+    0x0CA5: _spacing(kan_tha),
+    0x0E07: _spacing(thai_ngo),
+    0x0D9E: _spacing(sin_nga),
 }

@@ -86,3 +86,11 @@ ChangeLog
   than Regular Italic's, as Comic Neue draws them. In the Dyslexic Mono families some
   capitals vary by a tenth in ink between weights, for the cell. U+22AE closes at Bold,
   as Fira Code's does.
+1.0.1 (2026-12) - 41 characters drawn from each font's own strokes, so that classic
+  text faces set in one font, among them ( ͡° ͜ʖ ͡°), ʕ•ᴥ•ʔ, ¯\_(ツ)_/¯, ಠ_ಠ and
+  (╯°□°）╯︵ ┻━┻: ʔ ʕ ʖ ʘ ᴥ ᵔ (IPA and Latin), ٩ ۶ (Arabic digits), the white suits
+  ♢ ♤ ♧, code page 437's ‼ ↨ ∟ ◘, ◔ ⊙ ☜ ☞ ‿, East Asian ︵ ） ツ 益 彡 つ づ っ ヮ ヽ
+  〇 ﹏ ｡ ﾉ ﾟ (two cells in the Mono families, except the halfwidth ｡ ﾉ ﾟ), Canadian
+  syllabics ᕕ ᐛ, Kannada ಠ ಥ, Sinhala ඞ and Thai ง. Every font has 1840 characters.
+  In the Mono families ノ ༼ ༽ are centred in their cells by their ink (they sat up to
+  102 units off centre); no other existing glyph changed.
