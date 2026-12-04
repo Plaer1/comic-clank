@@ -78,7 +78,7 @@ def build_masters(families, weight, italic, resume, since):
             gs = unweld.unbubble(unweld.dehair(unweld.unweld(gs)))
             if not C.FAMILIES[fam]["mono"]:
                 gs = unweld.tuck_in(gs)  # a mark that stepped left gets its room again
-            assemble.to_ufo(gs, fam, weight, italic).save(path, overwrite=True)
+            assemble.to_ufo(unweld.uncross(gs), fam, weight, italic).save(path, overwrite=True)
         done.append(stem)
     return done
 

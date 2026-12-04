@@ -129,3 +129,61 @@ def test_k_like_K_and_plain_ticks(w, it):
     sans, _ = pair(w, it)
     got = slabs(sans, w, it, "kKДдЦцЩщ")
     assert got == dict(zip("kKДдЦцЩщ", (4, 4, 2, 2, 3, 3, 4, 4))), got
+
+
+@pytest.mark.parametrize("w", ["Light", "SemiBold"])
+def test_weights_share_one_slab_decision(w):
+    """Found per weight, Serif SemiBold A had no left foot, Light И two slabs of four and D one of two, and Light's
+    Greek breathings had slabs of their own (sources/derived/serif-ends.json; an accented letter takes its plain one's)."""
+    sans, _ = pair(w, False)
+    got = slabs(sans, w, False, "AИDΩ")
+    assert got == dict(zip("AИDΩ", (2, 4, 2, 2))), got
+    got = slabs(sans, w, False, "ΕἙΥὙΩὯ")
+    assert (got["Ἑ"], got["Ὑ"], got["Ὧ"]) == (got["Ε"], got["Υ"], got["Ω"]), got
+
+
+def test_an_end_the_weights_agree_on_is_made():
+    """Slabber.made: a stem end this weight's outline hides from `found` still gets its slab; none where there is no stroke."""
+    sans, _ = pair("SemiBold", False)
+    sl, p = serif.Slabber(sans, "SemiBold"), sans["A"].path
+    want = serif.agreed()["serif"]["A"]
+    made = [sl.made(p, e) for e in want]
+    assert all(r is not None for r in made) and all(abs(serif.describe(p, r)[1] - e[1]) < 0.14 for r, e in zip(made, want))
+    assert sl.made(p, (1, 0.5, 0.0, True, True, False)) is None  # between A's feet
+
+
+def test_a_hooks_slab_is_its_tips():
+    """ŋ ƒ ђ: at SemiBold and Bold the hook was read as a vertical stem's end, and its slab ran out under the stem."""
+    for w in ("Regular", "Bold"):
+        sans, _ = pair(w, False)
+        sl, by = serif.Slabber(sans, w), sans.by_unicode()
+        for ch in "ŋђ":
+            p = sans[by[ord(ch)]].path
+            hook = [r for r in sl.found(p, True) if r[7] > 0 and r[1] < -100]
+            assert len(hook) == 1 and hook[0][4] and hook[0][2] < bounds(p)[2], (ch, w, hook)
+
+
+def test_the_stem_behind_an_end_is_no_diagonal():
+    """Behind the right top of SemiBold и the diagonal is narrower than the stem by a hair: the slab was measured from it,
+    lay over the diagonal, walled in a pocket and was left off (й ѝ ӣ ӥ too); Medium and SemiBold И's sat 46 units left."""
+    for w in ("Regular", "SemiBold"):
+        sans, _ = pair(w, False)
+        assert slabs(sans, w, False, "ий") == {"и": 4, "й": 4}, w
+        sl, by = serif.Slabber(sans, w), sans.by_unicode()
+        p = sans[by[ord("И")]].path
+        right = max(sl.ends(p, False, None, by[ord("И")]), key=lambda r: r[2] if r[1] > 400 else -1)
+        assert (right[2] - bounds(p)[2]) / sl.S == pytest.approx(0.4, abs=0.05), (w, right)
+
+
+@pytest.mark.parametrize("it", [False, True])
+def test_slab_serifs_accented_letters_have_their_letters_slabs(it):
+    """Found on their own outline, â û ț had no slab a u t has, Ἂ Ὡ had one on the breathing, Ç ş on the cedilla, and
+    the italic S one on top."""
+    flat = proportional.proportionalize(family._base("Bold", it, False, flat=True), "Sans")
+    rep, by = {}, flat.by_unicode()
+    serif.serifize(flat, "Bold", it, report=rep)
+    for a, b in ("âa", "ûu", "ĝg", "ŕr", "țt", "ļl", "ŗr", "ĹL", "ĤH", "ŁL", "ÇC", "çc", "şs", "ҙз", "ἊΑ", "ὩΩ"):
+        assert rep[by[ord(a)]] == rep[by[ord(b)]], (a, rep[by[ord(a)]], rep[by[ord(b)]])
+    # A had no left foot, K no leg's, i no flag (ı î ï had one), M and З a slab on one top
+    got = {c: rep[by[ord(c)]] for c in "SAKMZkmwiіíıЗ"}
+    assert got == dict(S=0, A=2, K=4, M=2, Z=got["Z"], k=4, m=4, w=2, i=2, і=2, í=2, ı=2, З=0), got

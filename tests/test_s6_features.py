@@ -223,8 +223,12 @@ def test_marks_sit_over_previous_glyph_without_gpos(fam, italic):
         cx = (x0 + x1) / 2 - ((y0 + y1) / 2 - C.XH / 2) * (TAN if italic else 0)  # on the upright axis
         if g.name in OFF_CENTRE:
             continue
-        # the mark's attachment point is at -cell/2; its ink centre is near it and left of the origin
-        assert abs(cx + cell / 2) <= 110 and x1 <= 100, (g.name, round(cx), round(x1))
+        if italic:  # the right edge on the upright axis too: the lean of a tall mark (Tibetan ཽ) is not overhang
+            x1 = bounds(remap(g.path, lambda x, y: (x - (y - C.XH / 2) * TAN, y)))[2]
+        # the mark's attachment point is at -cell/2; its ink centre is near it and left of the origin.
+        # An enclosing mark (Me: ҈) surrounds its base, so it reaches past the base's right edge.
+        enclosing = any(unicodedata.category(chr(u)) == "Me" for u in g.unicodes)
+        assert abs(cx + cell / 2) <= 110 and (x1 <= 100 or enclosing), (g.name, round(cx), round(x1))
 
 
 # drawn off their attachment point on purpose: marks over two letters (U+035C-0362), "above right"
@@ -294,3 +298,36 @@ def test_zalgo_stacks(fam, base):
 def test_zalgo_text_has_every_glyph(fam):
     gs, _, f = built(fam)
     assert ".notdef" not in [n for n, _ in shape(f, gs.order, ZALGO)]
+
+
+def test_tabular_figures_set_names_and_inkless_marks():
+    """tnum reaches Comic Neue's .tf figures (Fira's tnum maps the figure space only); ss01-ss10 carry
+    Fira Code's own names; U+034F (no ink, attaches to nothing) is still a GDEF mark."""
+    gs, tt, f = built("Sans")
+    out = [n for n, _ in shape(f, gs.order, "0123456789", {"tnum": True})]
+    assert out == [f"{d}.tf" for d in features.TF_FIGURES] and len({gs[n].adv for n in out}) == 1, out
+    params = {r.FeatureTag: r.Feature.FeatureParams for r in tt["GSUB"].table.FeatureList.FeatureRecord}
+    names = {t: tt["name"].getDebugName(p.UINameID) for t, p in params.items() if t.startswith("ss") and p}
+    assert sorted(names) == [f"ss{i:02d}" for i in range(1, 11)] and names["ss01"] == "Sans serif lowercase r", names
+    assert tt["GDEF"].table.GlyphClassDef.classDefs[tt.getBestCmap()[0x34F]] == 3
+
+
+def test_drawn_letters_kern_and_case_as_their_base():
+    """The letters pipeline/drawn adds (ẽ ǹ ɵ Ȯ Ḿ ‐ ...) kern as their base letter, its own pairs included
+    (T e is -80 where the T and o groups say -95); Ƒ only on its right side (its hook reaches left).
+    case maps ‐ ‑ to the hyphen's case form."""
+    from pipeline import proportional as P
+    gs, _, f = built("Sans")
+    kv, cm = P.kern(gs), gs.by_unicode()
+    others = [cm[ord(c)] for c in "TVAYLWPF\"'(-.o"]
+    for table, sides in ((P.KERN_AS, (0, 1)), (P.KERN1_AS, (0,))):
+        for ch, base in table.items():
+            g, b = cm[ord(ch)], cm[ord(base)]
+            for o in others:
+                if 0 in sides:
+                    assert kv(g, o) == kv(b, o), (ch, o)
+                if 1 in sides:
+                    assert kv(o, g) == kv(o, b), (o, ch)
+    assert kv(cm[ord("T")], cm[ord("ẽ")]) == kv(cm[ord("T")], cm[ord("e")]) != 0
+    out = [n for n, _ in shape(f, gs.order, "-‐‑", {"case": True})]
+    assert out == ["hyphen.case"] * 3, out

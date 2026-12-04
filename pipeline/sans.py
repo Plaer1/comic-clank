@@ -30,6 +30,7 @@ Per glyph, in order (italics: everything but the embolden runs unslanted):
 import math
 import unicodedata
 from collections import Counter
+from functools import lru_cache
 
 from fontTools.misc.bezierTools import splitCubicAtT
 from fontTools.pens.basePen import BasePen
@@ -45,6 +46,7 @@ HOLE_CAP = 13  # inward growth cap; only the heaviest emboldens (Dyslexic Bold, 
 HOLE_MIN = 0.25  # x stem: narrowest counter an embolden may leave (4's eye in ¼, the R in ®)
 HOLE_KEEP = 0.6  # bottoms + tops must leave this share of the counter area, else they are damped
 DUST = 30        # units^2: specks below this are not pieces or holes (same as topology.DUST)
+FLOOR = 0.98     # a glyph under this share of its ink one weight lighter is drawn with Regular's flare groups
 
 
 def _path(c):
@@ -88,9 +90,21 @@ def shape(p):
     return len(cs) - len(hs), len(hs), sum(hs)
 
 
-def flare(p, s, xh, r, stem):
-    """dynamics.top_flare, one real ink group at a time (see components)."""
+def flared(p, stem):
+    """Which ink groups (components, in their order) top_flare grows: 2.2 stems and taller."""
+    return tuple(bounds(c)[3] - bounds(c)[1] >= 2.2 * stem for c in components(p))
+
+
+def flare(p, s, xh, r, stem, decide=None):
+    """dynamics.top_flare, one real ink group at a time (see components). decide: one flag per
+    group, in place of the 2.2-stem cut-off (a glyph drawn with Regular's groups, latin_core)."""
     comps = components(p)
+    if decide is not None and len(decide) == len(comps):
+        out = p
+        for comp, on in zip(comps, decide):
+            if on:
+                out = union(out, top_flare(comp, s, xh, r, 0.0))
+        return out
     if len(comps) < 2:
         return top_flare(p, s, xh, r, stem)
     out = p
@@ -317,14 +331,17 @@ def smooth_bottom(p, knots):
     return sideways(p, w, dw, w, dw, knots[1][0], knots[-1][0])
 
 
-def smooth_top(p, s, xh, r, stem):
+def smooth_top(p, s, xh, r, stem, decide=None):
     """dynamics.top_flare's profile drawn edge by edge (its fallback): same amounts, same
-    zone (top 0.30 xh of each ink group, held through the top 0.08 xh), same size cut-off."""
+    zone (top 0.30 xh of each ink group, held through the top 0.08 xh), same size cut-off
+    (or `decide`, as in flare)."""
     wl, wr = top_amounts(s, r)
     out = Path()
-    for comp in components(p):
+    comps = components(p)
+    on = decide if decide is not None and len(decide) == len(comps) else flared(p, stem)
+    for comp, f in zip(comps, on):
         _, y0, _, y1 = bounds(comp)
-        if y1 - y0 >= 2.2 * stem:
+        if f:
             ya, yb = y1 - 0.30 * xh, y1 - 0.08 * xh
             e = lambda y: _ease((y - ya) / (yb - ya))
             de = lambda y: 0.0 if not ya < y < yb else 6 * (y - ya) * (yb - y) / (yb - ya) ** 3
@@ -507,7 +524,24 @@ def grow_guarded(step, p, tag, fallback=None, reach=None):
     return p
 
 
-def _glyph(g, s, base, track, r, xh, tan, stem, ref):
+def _stand_off(g, p):
+    """p, and for an accented letter p with its accent 12 and 24 units further off (up; the caron of ď to the right): the
+    full growth is tried on those before it is damped. Bold Italic Á, its accent 0 units over the apex, was the one letter
+    of the font without flare and cone; Medium ď had half of them."""
+    out, ch = [p], chr(g.unicodes[0]) if g.unicodes else " "
+    parts = components(p)
+    if len(parts) > 1 and unicodedata.category(ch)[0] == "L" and len(unicodedata.normalize("NFD", ch)) > 1:
+        x0, _, x1, y1 = bounds(parts[-1])
+        for d in (12.0, 24.0):
+            q = parts[-1]
+            for c in parts[:-1]:
+                b = bounds(c)
+                q = union(q, translate(c, 0, d) if b[1] >= y1 - 40 else translate(c, d, 0) if b[0] >= (x0 + x1) / 2 else c)
+            out.append(clean(q))
+    return out
+
+
+def _glyph(g, s, base, track, r, xh, tan, stem, ref, decide=None, seen=None):
     if is_empty(g.path):
         return g.with_(adv=0) if g.mark else g.with_(adv=g.adv + 2 * (base + track) if g.adv else 0)
     slant = (lambda q: remap(q, lambda x, y: (x + y * tan, y))) if tan else (lambda q: q)
@@ -527,10 +561,14 @@ def _glyph(g, s, base, track, r, xh, tan, stem, ref):
         # Light: the flare's zone (0.30 xh, held through the top 0.08 xh) shrinks with the stem. At full
         # size the hold is taller than Light's round cap, which left straight sides under a boxy top.
         fz = xh * min(1.0, r)
-        for m in (1.0, 0.5, 0.25):  # damp the sideways growth where it would fill a counter or close a gap (Bold % ¶)
+        if seen is not None:
+            seen[g.name] = flared(p, stem)
+        # damp the sideways growth where it would fill a counter or close a gap (Bold % ¶)
+        for m, p0 in [(1.0, q) for q in _stand_off(g, p)] + [(0.5, p), (0.25, p)]:
             knots = bottom_profile(s, xh, r * m)
-            q = grow_guarded(lambda q: side_growth(q, knots), p, "bottom", lambda q: smooth_bottom(q, knots))
-            q = clean(grow_guarded(lambda q: flare(q, ts, fz, r * m, stem), q, "top", lambda q: smooth_top(q, ts, fz, r * m, stem)))
+            q = grow_guarded(lambda q: side_growth(q, knots), p0, "bottom", lambda q: smooth_bottom(q, knots))
+            q = clean(grow_guarded(lambda q: flare(q, ts, fz, r * m, stem, decide), q, "top",
+                                   lambda q: smooth_top(q, ts, fz, r * m, stem, decide)))
             n, h, a = shape(q)
             # the Regular upright master is what a glyph should be: growth may also mend toward it (Medium Italic eth)
             if ((n, h) == (n0, h0) or (n, h) == shape(clean(ref[g.name].path))[:2]) and a >= HOLE_KEEP * a0:
@@ -557,10 +595,23 @@ def _whole(g, weight, italic):
     if shape(clean(g.path))[:2] in (shape(clean(reg.path))[:2], shape(clean(bold.path))[:2]):
         return g
     d = (C.NEUE_STEM[weight] - C.NEUE_STEM["Regular"]) / 2
-    return g.with_(path=grow_guarded(lambda q: embolden(q, d), clean(reg.path), "whole"))
+    q = grow_guarded(lambda q: embolden(q, d), clean(reg.path), "whole")
+    # its ink goes between the masters' as its stem does: grown by the full stem difference, the Regular drawing came
+    # out heavier than Bold's own (italic eth: SemiBold 137.9k, Bold 136.3k), and the weights' ink fell at Bold
+    a_r, a_b, a = ink(reg.path), ink(bold.path), ink(q)
+    want = a_r + (a_b - a_r) * (C.NEUE_STEM[weight] - C.NEUE_STEM["Regular"]) / (C.NEUE_STEM["Bold"] - C.NEUE_STEM["Regular"])
+    if a > want > a_r:
+        q = grow_guarded(lambda q: embolden(q, d * (want - a_r) / (a - a_r)), clean(reg.path), "whole")
+    return g.with_(path=q)
 
 
 def latin_core(weight, italic, s, emb):
+    return _core(weight, italic, s, 0.0 if 0 < s < 1 else emb)  # (the base ignores emb: one cache entry per weight)
+
+
+@lru_cache(maxsize=None)
+def _core(weight, italic, s, emb):
+    """latin_core, kept: a weight above Regular reads the one below (the floor). Callers must not change it."""
     r = C.NEUE_STEM[weight] / C.NEUE_STEM["Regular"]
     tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
     if s >= 1:
@@ -571,4 +622,21 @@ def latin_core(weight, italic, s, emb):
         base, track = emb, 0.0
     xh, stem = xh_for(s), C.NEUE_STEM[weight] + 2 * base
     ref = glyphs.neue("Regular", False)
-    return glyphs.neue(weight, italic).mapped(lambda g: _glyph(_whole(g, weight, italic), s, base, track, r, xh, tan, stem, ref))
+    src, seen = glyphs.neue(weight, italic), {}
+    draw = lambda g, decide=None: _glyph(_whole(g, weight, italic), s, base, track, r, xh, tan, stem, ref, decide, seen)  # noqa: E731
+    out = src.mapped(draw)
+    out.flared, out.floored = seen, set()
+    ws = list(C.WEIGHTS)
+    if 0 < s < 1 and ws.index(weight) > ws.index("Regular"):
+        # The flare leaves groups under 2.2 stems alone (dots, accents), and the stem grows faster than a
+        # quote: ’ ‘ “ ” ˇ.alt flared up to Medium, ' up to SemiBold, and lost more ink there than the weight
+        # added. A glyph whose ink falls under FLOOR of the weight below (or was floored there) flares the
+        # groups Regular flares.
+        below, reg = _core(ws[ws.index(weight) - 1], italic, s, emb), _core("Regular", italic, s, emb)
+        for n, g in out.items():
+            if n in below.floored or (n in below and ink(g.path) < FLOOR * ink(below[n].path)):
+                q = draw(src[n], reg.flared.get(n))
+                if ink(q.path) > ink(g.path):
+                    out[n] = q
+                    out.floored.add(n)
+    return out

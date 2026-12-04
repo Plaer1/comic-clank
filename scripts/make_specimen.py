@@ -14,7 +14,8 @@ from urllib.parse import quote
 
 WEIGHTS = {"Light": 300, "Regular": 400, "Medium": 500, "SemiBold": 600, "Bold": 700}
 ORDER = ["Comic Clank", "Comic Clank Serif", "Comic Clank Mono", "Comic Clank Serif Mono", "Comic Clank Dyslexic",
-         "Comic Clank Dyslexic Mono", "Comic Clank Slab", "Comic Clank Slab Serif"]
+         "Comic Clank Dyslexic Mono", "Comic Clank Serif Dyslexic", "Comic Clank Serif Dyslexic Mono",
+         "Comic Clank Slab", "Comic Clank Slab Serif"]
 LINES = [
     ("Letters", "ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz"),
     ("Figures and punctuation", "0123456789 !\"#$%&'()*+,-./:;<=>?@[\\]^_{|}~"),

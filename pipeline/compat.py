@@ -30,13 +30,18 @@ is the reference and keeps its own points wherever the other masters allow. Per 
    how = fallback in REPORT, never silent. With rebuild=False the glyph is left untouched in every
    master and is not compatible (how = incompatible; ALTERNATES then says how it could still vary
    through per-range alternates: runs of neighbouring masters that do share a structure).
+7. the default master's repeated pieces are cut (_untangle): the variable compile runs no filter, so
+   zero-length curves in Regular came out as repeated quadratic pieces. Only geometry changes, or the
+   same segment in every master; a glyph whose clean-up is refused keeps its drawing and is listed.
 
 REPORT (filled by compatible()): name -> {how: empty | same | aligned | fallback | incompatible,
 dev: {master: units from its old outline; 9.9 = further}, why: {master: reason it could not be
 aligned}, rebuilt: {master: {from: source master, kept: share of the push kept (less when the full
 push crossed itself), area: ink area / the generated master's, topology: same as the generated
 master's}}, points: (Regular segments before, after), collapsed: {master: zero-length curves},
-dust: {master: dust contours dropped}}. STATS: counts, names, worst deviations, seconds.
+dust: {master: dust contours dropped}, untangled: {lines, handles, spread, dropped: segments redrawn
+by each step, left: repeats not cut, moved: units, refused}}. STATS: counts, names, worst deviations,
+repeats cut and left, seconds.
 
 Self-check on the built UFOs: `uv run python -m pipeline.compat [Family ...] [--italic] [--no-rebuild] [--sheet out.svg]`.
 """
@@ -49,6 +54,8 @@ import time
 from itertools import permutations
 
 import pathops
+from fontTools.cu2qu import curves_to_quadratic
+from fontTools.misc.roundTools import otRound
 from fontTools.pens.recordingPen import RecordingPen
 
 from . import config as C
@@ -446,6 +453,298 @@ def signature(p):
     return out
 
 
+# ---------- the default master as the variable compile stores it ----------
+# The variable font is compiled without filters (pipeline/dust.py would break the compatibility), so
+# what dust.py cuts from the statics stays in the default master (Regular) unless it is cut here, in
+# every master alike. The compile converts each cubic together with the other masters' (fontTools.cu2qu)
+# into as many quadratic pieces as the worst master needs; a zero-length or straight cubic always takes
+# two or more (its end tangents meet nowhere), so a zero-length curve in Regular became repeated
+# zero-length pieces, and a 1-3 unit curve whose handles run back over its chord became pieces that
+# retrace each other: fontbakery's overlapping_path_segments (30 glyphs in Sans upright).
+
+QERR = 1.0         # units: the compile's conversion error (ufo2ft's default, 0.001 em)
+FLAT = 1.0         # a curve this close to its chord in every master may become a line in every master
+KINK = (4.0, 2.5)  # ... or a short kink: chord at most this, curve within this of the chord
+SPREAD = 3.0       # units: a knot taken off a degenerate spot lands this far along the next segment
+MOVE = 2.0         # the most the clean-up may move any master's outline: tests/test_fonts.py holds the variable
+                   # font to 2 units of the statics, which are compiled from the outlines as drawn
+
+
+def _qround(z):
+    return complex(otRound(z.real), otRound(z.imag))
+
+
+def _pieces(res, ref):
+    """{(contour, segment): [(a, b)]}: the reference master's quadratic pieces as the variable compile
+    stores them: each cubic converted together with the other masters', points rounded, implied on-curve
+    points halfway between rounded handles."""
+    names, out = list(res), {}
+    for ci, c in enumerate(res[ref]):
+        for si, s in enumerate(c):
+            spl = [_qround(z) for z in s]
+            if len(s) == 4:
+                try:
+                    q = curves_to_quadratic([[(z.real, z.imag) for z in res[w][ci][si]] for w in names],
+                                            [QERR] * len(names), True)[names.index(ref)]
+                    spl = [_qround(complex(*p)) for p in q]
+                except Exception:  # (no approximation: the start and end only)
+                    spl = [spl[0], spl[-1]]
+            offs = spl[1:-1]
+            ons = [spl[0]] + [(a + b) / 2 for a, b in zip(offs, offs[1:])] + [spl[-1]]
+            out[ci, si] = list(zip(ons, ons[1:]))
+    return out
+
+
+def _repeats(pieces):
+    """Segments with a piece that repeats, either way round, a piece met before in the glyph."""
+    first, bad = {}, set()
+    for key, ps in pieces.items():
+        for a, b in ps:
+            for k in ((a, b), (b, a)):
+                if k in first:
+                    bad.update((key, first[k]))
+            first.setdefault((a, b), key)
+    return bad
+
+
+def _off_chord(s):
+    """Largest distance of a cubic from its chord (sampled)."""
+    a, v = s[0], s[3] - s[0]
+    L2, out = abs(v) ** 2, 0.0
+    for k in range(1, 16):
+        z = _bez(s, k / 16) - a
+        t = 0.0 if L2 < 1e-12 else max(0.0, min(1.0, (z.real * v.real + z.imag * v.imag) / L2))
+        out = max(out, abs(z - v * t))
+    return out
+
+
+def _lineable(s):
+    d = _off_chord(s)
+    return d <= FLAT or (abs(s[3] - s[0]) <= KINK[0] and d <= KINK[1])
+
+
+def _cut(s, t):
+    """(left, right) of cubic s at t (de Casteljau)."""
+    p01, p12, p23 = s[0] + (s[1] - s[0]) * t, s[1] + (s[2] - s[1]) * t, s[2] + (s[3] - s[2]) * t
+    a, b = p01 + (p12 - p01) * t, p12 + (p23 - p12) * t
+    m = a + (b - a) * t
+    return (s[0], p01, a, m), (m, b, p23, s[3])
+
+
+def _arc_t(s, d, from_end=False):
+    """Parameter of the point d units along segment s from its start (from its end), by sampling."""
+    if len(s) == 2:
+        L = abs(s[1] - s[0])
+        t = min(1.0, d / L) if L else 0.0
+        return 1.0 - t if from_end else t
+    ts = [k / 64 for k in range(65)]
+    if from_end:
+        ts = ts[::-1]
+    run, prev = 0.0, _bez(s, ts[0])
+    for t in ts[1:]:
+        z = _bez(s, t)
+        run += abs(z - prev)
+        prev = z
+        if run >= d:
+            return t
+    return ts[-1]
+
+
+def _length(s):
+    return abs(s[-1] - s[0]) if len(s) == 2 else sum(abs(_bez(s, (k + 1) / 16) - _bez(s, k / 16)) for k in range(16))
+
+
+def _spread(c, a, b):
+    """Contour c (one master's segments) with the run a..b redrawn along the next segment (or the one
+    before), SPREAD units a knot: the run's first piece from its old start, the rest pieces of that segment,
+    which keeps the remainder. The run's segment kinds (line, cubic) stay. None if there is no room."""
+    n, m = len(c), b - a + 1
+    nxt, prv = (b + 1 if b + 1 < n else None), (a - 1 if a >= 1 else None)
+    opts = [(k, _length(c[k])) for k in (nxt, prv) if k is not None]
+    opts = [(k, L) for k, L in sorted(opts, key=lambda o: -o[1]) if L >= 3 * m * SPREAD]
+    if not opts:
+        return None
+    k, _ = opts[0]
+    d, out = c[k], list(c)
+    if k == nxt:  # run knots along the start of the next segment
+        ts = [_arc_t(d, j * SPREAD) for j in range(1, m + 1)]
+        knots = [c[a][0]] + [_round(_at(d, t)) for t in ts]
+        for j in range(m):
+            s0, s1 = knots[j], knots[j + 1]
+            if len(c[a + j]) == 2:
+                out[a + j] = (s0, s1)
+            elif j and len(d) == 4:  # a piece of the next segment, exact up to rounding
+                left = _cut(d, ts[j])[0]
+                piece = _cut(left, ts[j - 1] / ts[j])[1] if ts[j] else left
+                out[a + j] = (s0, _round(piece[1]), _round(piece[2]), s1)
+            else:
+                out[a + j] = (s0, _round(s0 + (s1 - s0) / 3), _round(s0 + (s1 - s0) * 2 / 3), s1)
+        if len(d) == 2:
+            out[k] = (knots[-1], d[1])
+        else:
+            r = _cut(d, ts[-1])[1]
+            out[k] = (knots[-1], _round(r[1]), _round(r[2]), d[3])
+    else:  # run knots along the end of the segment before, mirrored
+        ts = [_arc_t(d, j * SPREAD, True) for j in range(1, m + 1)]   # ts[0] nearest the run
+        knots = [_round(_at(d, t)) for t in ts[::-1]] + [c[b][-1]]   # run start ... run end
+        for j in range(m):
+            s0, s1 = knots[j], knots[j + 1]
+            if len(c[a + j]) == 2:
+                out[a + j] = (s0, s1)
+            elif j < m - 1 and len(d) == 4:
+                t0, t1 = ts[::-1][j], ts[::-1][j + 1]
+                right = _cut(d, t0)[1]
+                piece = _cut(right, (t1 - t0) / (1 - t0))[0] if t0 < 1 else right
+                out[a + j] = (s0, _round(piece[1]), _round(piece[2]), s1)
+            else:
+                out[a + j] = (s0, _round(s0 + (s1 - s0) / 3), _round(s0 + (s1 - s0) * 2 / 3), s1)
+        if len(d) == 2:
+            out[k] = (d[0], knots[0])
+        else:
+            left = _cut(d, ts[-1])[0]
+            out[k] = (d[0], _round(left[1]), _round(left[2]), knots[0])
+    return out
+
+
+def _even(c, a, b):
+    """Contour c with the run a..b widened over its neighbours until it is SPREAD units a segment long, then
+    its knots set at equal steps along its own path (end points fixed, kinds kept, curves drawn straight
+    between them: the stretch is short). For a cluster of 0-1 unit segments with no long neighbour (two
+    zero-length lines at one point in ὔ). None if no stretch away from the contour's start is long enough."""
+    n = len(c)
+    while sum(_length(c[k]) for k in range(a, b + 1)) < (b - a + 2) * SPREAD:
+        if b + 1 <= n - 2 and (a <= 1 or _length(c[b + 1]) >= _length(c[a - 1])):
+            b += 1
+        elif a - 1 >= 1:
+            a -= 1
+        else:
+            return None
+        if b - a > 8:
+            return None
+    path = []
+    for k in range(a, b + 1):
+        s = c[k]
+        path += [_at(s, j / 16) for j in range(0 if k == a else 1, 17)]
+    arc = [0.0]
+    for p, q in zip(path, path[1:]):
+        arc.append(arc[-1] + abs(q - p))
+    m, knots = b - a + 1, [c[a][0]]
+    for j in range(1, b - a + 1):
+        goal = arc[-1] * j / m
+        i = bisect.bisect_left(arc, goal)
+        t = (goal - arc[i - 1]) / (arc[i] - arc[i - 1]) if arc[i] > arc[i - 1] else 0.0
+        knots.append(_round(path[i - 1] + (path[i] - path[i - 1]) * t))
+    knots.append(c[b][-1])
+    if len(set(knots)) < len(knots):
+        return None
+    out = list(c)
+    for j, k in enumerate(range(a, b + 1)):
+        s0, s1 = knots[j], knots[j + 1]
+        out[k] = (s0, s1) if len(c[k]) == 2 else (s0, _round(s0 + (s1 - s0) / 3), _round(s0 + (s1 - s0) * 2 / 3), s1)
+    return out
+
+
+def _runs(keys):
+    """Consecutive (contour, segment) keys grouped: [(contour, first, last)]."""
+    out = []
+    for ci, si in sorted(keys):
+        if out and out[-1][0] == ci and out[-1][2] == si - 1:
+            out[-1] = (ci, out[-1][1], si)
+        else:
+            out.append((ci, si, si))
+    return out
+
+
+def _drop(c, k):
+    """Contour c without segment k: the segments either side meet halfway along it (rounded), their
+    handles kept."""
+    m = _round((c[k][0] + c[k][-1]) / 2)
+    out = list(c)
+    out[k - 1], out[k + 1] = (*c[k - 1][:-1], m), (m, *c[k + 1][1:])
+    del out[k]
+    return out
+
+
+def _untangle(res, ref, old=None):
+    """(res, report): the masters with the default master's repeated pieces cut, the structure kept (only
+    geometry changes, and the same kinds change in every master) but for step 4. In turn, while pieces repeat:
+    1. a repeating curve that is nearly straight (or a short kink) in every master becomes a line in every
+       master (lines are not converted);
+    2. in the reference only, a repeating short curve that runs back over its chord gets its handles on the
+       chord;
+    3. in the reference only, a repeating run (zero-length, or out and back) is redrawn along the next
+       segment (or the one before), SPREAD units a knot, that segment keeping the rest (_spread); where no
+       neighbour is long enough, the run is widened and its knots spaced evenly along it (_even).
+    4. last, for what is left: a repeating segment at most KINK[0] long in every master goes from every
+       master, the shortest first (_drop): a stretch of 0-3 unit segments too short to space out (Sans
+       italic less_less.liga: 15 segments in 11 units, zero-length lines at one point in Regular).
+    The contour's last segment and its start point stay. Kept only if every master stays within MOVE of its
+    outline (and, with `old`, the drawn outlines: within MOVE of those in all, unless it was further before)
+    and keeps its topology, and the in-between steps stay sound; else the masters come back as they were and
+    the report says how many repeats are left."""
+    bad = _repeats(_pieces(res, ref))
+    if not bad:
+        return res, {}
+    new = {w: [list(c) for c in cons] for w, cons in res.items()}
+    rep = {"lines": 0, "handles": 0, "spread": 0, "dropped": 0}
+    for _ in range(4):
+        n0 = len(bad)
+        last = lambda ci, si: si == len(new[ref][ci]) - 1  # noqa: E731
+        todo = [(ci, si) for ci, si in sorted(bad) if not last(ci, si)
+                and all(len(new[w][ci][si]) == 4 and _lineable(new[w][ci][si]) for w in new)]
+        for ci, si in todo:
+            for w in new:
+                s = new[w][ci][si]
+                new[w][ci][si] = (s[0], s[3])
+        rep["lines"] += len(todo)
+        bad = _repeats(_pieces(new, ref))
+        for ci, si in sorted(bad):
+            s = new[ref][ci][si]
+            if len(s) == 4 and not last(ci, si) and 0 < abs(s[3] - s[0]) <= KINK[0] and _off_chord(s) <= KINK[1]:
+                new[ref][ci][si] = (s[0], _round(s[0] + (s[3] - s[0]) / 3), _round(s[0] + (s[3] - s[0]) * 2 / 3), s[3])
+                rep["handles"] += 1
+        bad = _repeats(_pieces(new, ref))
+        for ci, a, b in _runs(bad):
+            if a == 0 or b == len(new[ref][ci]) - 1:
+                continue
+            for c in (_spread(new[ref][ci], a, b), _even(new[ref][ci], a, b)):
+                if c is None:
+                    continue
+                trial = dict(new, **{ref: [c if i == ci else x for i, x in enumerate(new[ref])]})
+                if len(_repeats(_pieces(trial, ref))) < len(bad):
+                    new[ref] = trial[ref]
+                    rep["spread"] += 1
+                    bad = _repeats(_pieces(new, ref))
+                    break
+        if not bad or len(bad) >= n0:
+            break
+    while bad:
+        short = [(max(_length(new[w][ci][si]) for w in new), ci, si) for ci, si in bad
+                 if 1 <= si <= len(new[ref][ci]) - 3]
+        short = [x for x in short if x[0] <= KINK[0]]
+        if not short:
+            break
+        _, ci, si = min(short)
+        for w in new:
+            new[w][ci] = _drop(new[w][ci], si)
+        rep["dropped"] += 1
+        bad = _repeats(_pieces(new, ref))
+    rep["left"] = len(bad)
+    before = {w: P._build(res[w]) for w in res}
+    after = {w: P._build(new[w]) for w in new}
+    moved = max(P.deviation(after[w], before[w]) for w in res)
+    rep["moved"] = round(moved, 2)
+    topo = topology.of_path(before[ref])
+    ok = moved <= MOVE and (old is None or all(P.deviation(after[w], old[w]) <= max(MOVE, P.deviation(before[w], old[w]))
+                                              for w in res)) and all(not _sound(before[w], topology.of_path(before[w]))
+                               or _sound(after[w], topology.of_path(before[w])) for w in res) \
+        and all(_sound(P._build(_mix(new[a], new[b], t)), topo) for a, b, t in _steps(list(new))
+                if _sound(P._build(_mix(res[a], res[b], t)), topo))
+    if not ok:
+        return res, {"left": len(_repeats(_pieces(res, ref))), "refused": True, "moved": rep["moved"]}
+    return new, rep
+
+
 # ---------- fallback: a master rebuilt from the reference ----------
 
 def _meet(a, da, b, db):
@@ -666,6 +965,8 @@ def _run(paths, rebuild, ref):
         new = P._build(res[w])
         rep["rebuilt"][w] = {"from": src, "kept": share, "area": round(abs(new.area) / max(abs(old[w].area), 1.0), 4),
                              "topology": topology.of_path(new) == topology.of_path(old[w])}
+    if ref == REF:  # the default master as the variable compile will store it: no repeated pieces
+        res, rep["untangled"] = _untangle(res, ref, old)
     out = {w: P._build(res[w]) for w in names}
     for w in rep["rebuilt"]:
         rep["dev"][w] = P.deviation(out[w], old[w]) if res[w] and segs[w] else 99.0
@@ -736,6 +1037,9 @@ def compatible(sets, jobs=None, rebuild=True):
         assert all(out[w][n].adv == sets[w][n].adv for w in sets), n
     STATS.clear()
     STATS.update(summary(REPORT), seconds=round(time.time() - t, 1))
+    if STATS["untangled"] or STATS["repeats_left"]:
+        print(f"compat: repeated pieces cut from the default master in {STATS['untangled']} glyphs; left in "
+              f"{len(STATS['repeats_left'])}: {' '.join(STATS['repeats_left']) or '-'}", flush=True)
     return out
 
 
@@ -749,6 +1053,9 @@ def summary(report):
                 fallback_names={n: (r["rebuilt"], r["why"]) for n, r in sorted(report.items()) if r["how"] == "fallback"},
                 incompatible_names={n: r["why"] for n, r in sorted(report.items()) if r["how"] == "incompatible"},
                 collapsed=sum(bool(r.get("collapsed")) for r in ink if r["how"] != "incompatible"),
+                untangled=sum(bool(r.get("untangled", {}).get("moved") is not None and not r["untangled"].get("refused"))
+                              for r in report.values()),
+                repeats_left={n: r["untangled"]["left"] for n, r in sorted(report.items()) if r.get("untangled", {}).get("left")},
                 max_dev=devs[-1] if devs else 0.0, median_dev=devs[len(devs) // 2] if devs else 0.0,
                 p99_dev=devs[int(len(devs) * 0.99)] if devs else 0.0, worst=[(round(d, 2), n) for d, n in worst],
                 points=tuple(sum(r["points"][k] for r in ink) for k in (0, 1)))

@@ -92,14 +92,14 @@ def test_bottom_weight_grows_sideways_only():
 def test_no_area_dropouts_twice(s, dys):
     """skia ops occasionally drop contours; bottom weight + rounding must never lose >5% of a glyph."""
     for _ in range(2):
-        K.fira_glyphs.cache_clear()
+        K.fira_glyphs.cache_clear(), K._styled.cache_clear()
         cc = K.fira_glyphs("Regular", s)
         bad = [n for n, a in cc.pre_area.items() if a and K._area(cc[n].path) < 0.95 * a]
         # processed glyphs' counters must not render filled (exempt glyphs are raw Fira, never in pre_area)
         bad += [n for n in cc.pre_area if not geom.is_empty(cc[n].path)
                 and abs(abs(cc[n].path.area) - K._area(cc[n].path)) > 0.01 * K._area(cc[n].path)]
         assert not bad, bad[:10]
-    K.fira_glyphs.cache_clear()
+    K.fira_glyphs.cache_clear(), K._styled.cache_clear()
 
 
 def test_sound_flags_filled_counter():
@@ -217,7 +217,8 @@ def test_letters_keep_their_gaps(weight, s):
     Light and s=1 are covered by the self-check run (notes); here two weights keep the suite short."""
     gs = K.fira_glyphs(weight, s)
     src = glyphs.fira(gs.fira_wght)
-    lost = [n for n, g in _letters(gs, src) if K.lost_pockets(src[n].path, g.path)]
+    neue = {u for g in glyphs.neue(weight, False).values() for u in g.unicodes}  # Neue's drawing is taken for these (ŕ)
+    lost = [n for n, g in _letters(gs, src) if not set(g.unicodes) & neue and K.lost_pockets(src[n].path, g.path)]
     assert not lost, lost[:20]
     for n in ("uni044E", "uni042E"):
         assert K.gaps(gs[n].path) >= 3, n
@@ -319,3 +320,181 @@ def test_light_corners_rounded_like_regular(cc):
     assert share(light) >= share(cc) - 0.02
     sharp = lambda gs: sum(K.sharp_corners(gs[n].path) for n in gs.round_r)
     assert sharp(light) <= 1.1 * sharp(cc)
+
+
+# ---------- audit-fix round: ink that fell with weight, zig-zags at compile ----------
+
+def test_ink_never_falls_with_weight():
+    """A guard that holds a glyph back at one weight (a counter or a gap at its limit) must not
+    leave it lighter than the weight below (0.3: ₆ SemiBold -> Bold 0.88, ⅗ Regular -> Medium 0.86).
+    Classes and tile cuts are read off one reference, so ⟸ stays on the axis and Ў stays a letter
+    at every weight; a glyph is flared at every weight or none (Bold ʼ lost its flare)."""
+    for n in ("six.dnom", "two.dnom", "uni2086", "uni2084", "uni2159", "uni0345", "uni25A5", "uniE000",
+              "uni02BC", "caron.alt", "uni040E", "uni27F8", "uni04FC"):
+        a = [K._area(K._styled(w, C.SANS_DYNAMICS, n)[0]) for w in K.WEIGHTS]
+        assert all(y >= K.FLOOR * x for x, y in zip(a, a[1:])), (n, [round(v) for v in a])
+    mid = lambda w: sum(geom.bounds(K._styled(w, C.SANS_DYNAMICS, "uni27F8")[0])[1::2]) / 2
+    assert mid("SemiBold") == pytest.approx(mid("Medium"), abs=8)   # on the math axis at both
+
+
+def test_flat_floor_for_the_dyslexic_families():
+    """Flat Bold keeps ⅗ ⅜ ␇ ␈ as drawn (the Slab families grow it: the floor narrowed gaps they shut) and
+    hands the floored drawing back for the Dyslexic families (dyslexic_floor), which keeps SemiBold's ink.
+    Flat Light keeps U+E000's small piece through the Light thinning (Dyslexic Light had 3 pieces, every
+    other weight and Sans Light 4)."""
+    for n in ("uni2157", "threeeighths", "uni2407", "uni2408"):
+        sb = K._area(K._styled("SemiBold", 0.0, n)[0])
+        p, _, _, alt = K._styled("Bold", 0.0, n)
+        assert K._area(p) < K.FLOOR * sb and alt is not None and K._area(alt) >= K.FLOOR * sb, n
+    assert K._shape(K._styled("Light", 0.0, "uniE000")[0]) == K._shape(K._styled("Regular", 0.0, "uniE000")[0]) == (4, 1)
+
+
+def test_dust_cuts_rounding_zigzags():
+    """pipeline.dust (compile filter): rounded to the grid, an outline went 356 -> 355 -> 356 on one
+    line (Sans Regular C, 0.3), and a small counter was one curve and its chord (Slab ͤ): two
+    segments with the same ends, fontbakery's overlapping_path_segments. None are left, and the
+    outline keeps its area."""
+    from fontTools.pens.areaPen import AreaPen
+    from fontTools.pens.basePen import BasePen
+    from ufoLib2.objects import Glyph
+
+    from pipeline.dust import DustFilter
+
+    class Ends(BasePen):
+        def __init__(self):
+            super().__init__(None)
+            self.ends, self.cur = [], []
+
+        def _moveTo(self, p):
+            self.start, self.cur = p, []
+
+        def _seg(self, p):
+            self.cur.append((tuple(self._getCurrentPoint()), tuple(p)))
+        _lineTo = _seg
+        _qCurveToOne = lambda self, a, b: self._seg(b)  # noqa: E731
+        _curveToOne = lambda self, a, b, c: self._seg(c)  # noqa: E731
+
+        def _closePath(self):
+            if self.cur[-1][1] != tuple(self.start):
+                self.cur.append((self.cur[-1][1], tuple(self.start)))
+            self.ends += self.cur
+
+    def doubled(g):
+        pen = Ends()
+        g.draw(pen)
+        return len(pen.ends) - len({frozenset(e) for e in pen.ends})
+
+    def area(g):
+        pen = AreaPen()
+        g.draw(pen)
+        return pen.value
+
+    g = Glyph("C")
+    pen = g.getPen()
+    pen.moveTo((100, 0)), pen.lineTo((500, 0)), pen.lineTo((500, 599))
+    pen.qCurveTo((370, 599), (364, 600), (362, 600)), pen.qCurveTo((361, 600), (357, 599), (356, 599))
+    pen.lineTo((355, 599)), pen.qCurveTo((355, 599), (356, 599)), pen.qCurveTo((357, 600), (353, 599))
+    pen.lineTo((100, 599)), pen.closePath()
+    pen.moveTo((200, 200)), pen.qCurveTo((300, 400), (400, 200)), pen.closePath()
+    a0 = area(g)
+    assert doubled(g) == 2
+    assert DustFilter().filter(g) and doubled(g) == 0 and area(g) == pytest.approx(a0, abs=5)
+    assert not DustFilter().filter(g)   # nothing left to do
+
+
+def test_thickest_spot():
+    bar, box = geom.rect(0, 0, 100, 600), geom.rect(0, 0, 300, 300)
+    assert K.thickest(bar) == pytest.approx(100, abs=4) and K.thickest(box) == pytest.approx(300, abs=4)
+    assert K.thickest(geom.difference(box, geom.rect(60, 60, 240, 240))) == pytest.approx(70, abs=12)  # 60, and more in the corners
+    assert not K._core(bar, 60) and K._core(bar, 40)
+
+
+def test_filled_notches_are_counted():
+    """shut(): strips of one notch that have no white left. Between two bars that end in the open, which lost_pockets
+    counts with the white they end in."""
+    bars = geom.union(geom.union(geom.rect(0, 100, 400, 180), geom.rect(0, 220, 400, 300)), geom.rect(180, 0, 260, 600))
+    assert K.shut(bars, geom.embolden(bars, 10), False) == 0
+    assert K.shut(bars, geom.embolden(bars, 25), False) >= 6
+    assert K.lost_pockets(bars, geom.embolden(bars, 25), True) == 0
+
+
+@pytest.mark.parametrize("weight,chars", [("Regular", "ҜҝℍБ"), ("Medium", "ю"), ("SemiBold", "ЖѤ"), ("Bold", "жбŧ")])
+def test_close_fills_no_notch(weight, chars):
+    """A notch narrower than the fillets on its two sides filled from end to end, at some weights and not at the next:
+    Regular Ҝ was 221 units thick for 109 before the close, Medium ю 205 for 119."""
+    st, real, seen = K._setup(weight, C.SANS_DYNAMICS), K.round_safe, []
+
+    def spy(p, *a, **k):
+        q = real(p, *a, **k)
+        seen.append((K.thickest(p), K.thickest(q)))
+        return q
+    K.round_safe = spy
+    try:
+        for ch in chars:
+            K._restyle(st, st.src.by_unicode()[ord(ch)])
+            before, after = seen[-1]
+            assert after <= K.CLOT * before + 5, (ch, weight, before, after)
+    finally:
+        K.round_safe = real
+
+
+def test_letters_grow_at_every_weight():
+    """Two guards refused a letter the cone and the flare, or the bars' weight, at one weight only: a crotch two or three
+    strips high (Regular ρ, SemiBold ч, Medium ¹) and a left end on a cell line, taken for a tile (Medium Ъ)."""
+    assert not any(st for n, st in K._reference()[1].items() if n in ("uni0414", "uni042A", "uni0409", "uni040A"))
+    for ch in "ρчЪ¹":
+        ink = [K._area(K._restyle(st, st.src.by_unicode()[ord(ch)])[0])
+               for st in (K._setup(w, C.SANS_DYNAMICS) for w in ("Light", "Regular", "Medium", "SemiBold", "Bold"))]
+        steps = [b / a - 1 for a, b in zip(ink, ink[1:])]
+        assert min(steps[1:]) > 0.03 and max(steps[1:]) < 0.2, (ch, [round(v) for v in ink])
+
+
+def test_subscripts_are_lowered_superscripts():
+    """₁ stood in the bottom growth's band: up to 37% more ink than ¹, which Fira draws from the same part."""
+    for w in ("Regular", "Bold"):
+        st = K._setup(w, C.SANS_DYNAMICS)
+        by = st.src.by_unicode()
+        for a, b in zip("¹⁴⁺", "₁₄₊"):
+            p, q = (K._styled(w, C.SANS_DYNAMICS, by[ord(c)])[0] for c in (a, b))
+            assert abs(K._area(p) - K._area(q)) < 1 and geom.bounds(p)[0] == pytest.approx(geom.bounds(q)[0], abs=0.1), (a, b, w)
+            assert geom.bounds(p)[1] - geom.bounds(q)[1] > 400
+
+
+def test_rounding_takes_no_notch_the_lighter_weight_has():
+    """Whether the rounding fills a notch between near-parallel edges or eats a limb hung on a unit more or less than its
+    diameter: ⌧'s cross lost its lower arms at SemiBold, ⇞ the white between its bars at Bold, Ұ half its bar there."""
+    bars = geom.union(geom.union(geom.rect(0, 100, 400, 180), geom.rect(0, 220, 400, 300)), geom.rect(180, 0, 260, 600))
+    filled, eaten = geom.union(bars, geom.rect(0, 180, 120, 220)), geom.difference(bars, geom.rect(-1, 210, 179, 310))
+    assert K.jump(bars, filled, lambda: bars, False) and K.jump(bars, eaten, lambda: bars, False, True)
+    assert not K.jump(bars, filled, lambda: filled, False) and not K.jump(bars, bars, lambda: bars, False)
+    ink = {}
+    for w in ("SemiBold", "Bold"):
+        by = K._setup(w, C.SANS_DYNAMICS).src.by_unicode()
+        for ch in "⌧⇞Ұ":
+            p = ink[ch, w] = K._styled(w, C.SANS_DYNAMICS, by[ord(ch)])[0]
+        hole = min(ink["⌧", w].contours, key=lambda c: abs(c.area)).bounds
+        assert hole[3] - hole[1] > 300, (w, hole)
+    grow = {ch: K._area(ink[ch, "Bold"]) / K._area(ink[ch, "SemiBold"]) for ch in "⇞Ұ"}
+    assert grow["⇞"] < 1.09 and grow["Ұ"] > 1.1, grow
+
+
+def test_corners_rounded_where_a_tip_walls_in_white():
+    """An open that rounds off the tip which walls a pocket in was taken for one that fills it and refused at every radius:
+    Regular э, SemiBold Ł and SemiBold ͅ kept their sharp corners, the next weights did not."""
+    for w, n in (("Regular", "uni044D"), ("SemiBold", "uni0345"), ("SemiBold", "Lslash"), ("SemiBold", "lslash.cv07")):
+        st = K._setup(w, C.SANS_DYNAMICS)
+        K._restyle(st, n)
+        assert K.LAST_R[0] > 0.6 * st.r and K.LAST_R[1] > 0.6 * st.r, (w, n, K.LAST_R)
+        assert K.sharp_corners(K._styled(w, C.SANS_DYNAMICS, n)[0]) == 0, (w, n)
+
+
+def test_thinning_that_adds_ink_is_read_again(monkeypatch):
+    """U+E001 Light Italic: skia's thinning by 1.634 filled the beak (308,894 -> 310,017 units^2); a hair less thins it."""
+    p, real, calls = geom.rect(0, 0, 200, 300), K.thin, []
+
+    def thin(q, d):
+        calls.append(d)
+        return geom.union(real(q, d), geom.rect(0, 0, 220, 300)) if len(calls) == 1 else real(q, d)
+    monkeypatch.setattr(K, "thin", thin)
+    q, dd = K._offset(p, -2.0)
+    assert dd == -2.0 and len(calls) == 2 and abs(q.area) < abs(p.area)

@@ -1,12 +1,14 @@
 """Branding images for the README and for social previews, drawn from the release fonts in fonts/.
 
-  uv run python scripts/make_branding.py        # writes docs/img/*.svg and *.png (PNG needs ImageMagick's `magick`)
+  uv run python scripts/make_branding.py        # writes docs/img/*.svg and *.png (PNG: ImageMagick's `magick`, else headless Google Chrome)
 
 Text is shaped with HarfBuzz (ligatures, the eye shortcut, stacked marks) and written as outlines,
 so the images do not depend on the fonts being installed.
 """
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -107,8 +109,23 @@ def save(name, w, h, body, defs=""):
     OUT.mkdir(parents=True, exist_ok=True)
     svg = OUT / f"{name}.svg"
     svg.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><defs>{defs}</defs>{body}</svg>')
-    subprocess.run(["magick", "-background", "none", "-density", "96", str(svg), "-resize", f"{w}x{h}!", str(OUT / f"{name}.png")], check=True)
+    png(svg, OUT / f"{name}.png", w, h)
     print(OUT / f"{name}.png")
+
+
+CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+
+
+def png(svg, out, w, h):
+    """SVG to a w x h PNG: ImageMagick, else Chrome headless with a throwaway profile (its GPU raster does not smooth edges)."""
+    if shutil.which("magick"):
+        subprocess.run(["magick", "-background", "none", "-density", "96", str(svg), "-resize", f"{w}x{h}!", str(out)], check=True)
+    elif CHROME.exists():
+        with tempfile.TemporaryDirectory() as profile:
+            subprocess.run([str(CHROME), "--headless", "--disable-gpu", f"--user-data-dir={profile}", "--hide-scrollbars", "--force-device-scale-factor=1",
+                            f"--window-size={w},{h}", f"--screenshot={out}", svg.resolve().as_uri()], check=True, capture_output=True)
+    else:
+        sys.exit("PNG needs ImageMagick's magick or Google Chrome")
 
 
 
@@ -124,7 +141,7 @@ def paper(w, h, title, dark=False):
     b += t("Sans", "Bold", EYE, 264 * s, cx, cy + 86 * s, "#FFFFFF" if dark else INK, "middle")  # one colour: white on the gold burst
     b += shadowed("Sans", "Bold", title, 176 * s, 64 * s, oy + 262 * s, fg, ORANGE, 8 * s)
     shade = "#000000" if dark else INK
-    b += tags(["8 families", "80 fonts"], 74 * s, oy + 416 * s, 58 * s, (YELLOW, ORANGE), NIGHT, shade, 2.5, 30 * s, 34 * s, 18 * s)
+    b += tags([f"{len(C.FAMILIES)} families", f"{10 * len(C.FAMILIES)} fonts"], 74 * s, oy + 416 * s, 58 * s, (YELLOW, ORANGE), NIGHT, shade, 2.5, 30 * s, 34 * s, 18 * s)
     b += tags(["code ligatures", "4+ formats"], 74 * s, oy + 556 * s, 58 * s, (ORANGE, YELLOW), NIGHT, shade, -2.5, 30 * s, 34 * s, 18 * s)
     return b, dots("d1", ORANGE if not dark else YELLOW, 24 * s, 4.6 * s, 0.35 if not dark else 0.16)
 
@@ -149,7 +166,7 @@ def pop(w, h):
     b += shadowed("Slab", "Bold", "CLANK!", 196, 60, 470, YELLOW, INK, 10)
     b += burst(1078, 300, 205, 166, 14, INK, 0.2) + f'<circle cx="1078" cy="300" r="142" fill="{PAPER}"/>'
     b += t("Sans", "Bold", EYE, 236, 1078, 377, INK, "middle")
-    b += t("Mono", "SemiBold", "8 families / 80 fonts / open source", 30, 64, 575, INK)
+    b += t("Mono", "SemiBold", f"{len(C.FAMILIES)} families / {10 * len(C.FAMILIES)} fonts / open source", 30, 64, 575, INK)
     return b, dots("d3", INK, 20, 3.6, 0.16)
 
 
@@ -157,30 +174,31 @@ def specimen(w, h):
     """Specimen: Aa in every family."""
     b = f'<rect width="{w}" height="{h}" fill="{CREAM}"/>'
     fams = list(C.FAMILIES)
-    cw, ch, x0, y0 = 272, 205, 60, 150
+    cols = (len(fams) + 1) // 2
+    cw, ch, x0, y0 = (w - 120 - 22 * (cols - 1)) // cols, 205, 60, 150
     for i, fam in enumerate(fams):
-        x, y = x0 + (i % 4) * (cw + 22), y0 + (i // 4) * (ch + 22)
-        dark = i in (2, 5)
+        x, y = x0 + (i % cols) * (cw + 22), y0 + (i // cols) * (ch + 22)
+        dark = C.FAMILIES[fam]["mono"] and not C.FAMILIES[fam]["serif"]
         b += f'<rect x="{x}" y="{y}" width="{cw}" height="{ch}" rx="20" fill="{INK if dark else PAPER}" stroke="{INK}" stroke-width="3"/>'
         heavy = C.FAMILIES[fam].get("slab")
         b += t(fam, "Bold" if not heavy else "Regular", "Aa", 118, x + cw / 2, y + 128, YELLOW if dark else INK, "middle")
-        b += t("Mono", "Medium", C.FAMILIES[fam]["name"].replace("Comic Clank", "").strip() or "Sans", 21, x + cw / 2, y + 180, PAPER if dark else GREY, "middle")
+        b += t("Mono", "Medium", C.FAMILIES[fam]["name"].replace("Comic Clank", "").strip() or "Sans", 21, x + cw / 2, y + 180, PAPER if dark else GREY, "middle", fit=cw - 24)
     b += shadowed("Sans", "Bold", "Comic Clank", 84, 60, 108, INK, ORANGE, 5)
     b += t("Sans", "Bold", EYE, 150, w - 110, 125, INK, "middle")
-    b += t("Sans", "Medium", "One comic hand, eight families.", 30, 600, 100, INK)
+    b += t("Sans", "Medium", "One comic hand, ten families.", 30, 600, 100, INK)
     return b, ""
 
 
 def families():
     w, row = 1600, 118
-    b = f'<rect width="{w}" height="{row * 8 + 60}" fill="{PAPER}"/>'
+    b = f'<rect width="{w}" height="{row * len(C.FAMILIES) + 60}" fill="{PAPER}"/>'
     for i, fam in enumerate(C.FAMILIES):
         y = 30 + i * row
         if i % 2:
             b += f'<rect x="0" y="{y}" width="{w}" height="{row}" fill="{CREAM}"/>'
-        b += t("Mono", "Medium", C.FAMILIES[fam]["name"], 22, 50, y + 68, ORANGE if i % 2 == 0 else TEAL)
+        b += t("Mono", "Medium", C.FAMILIES[fam]["name"], 22, 50, y + 68, ORANGE if i % 2 == 0 else TEAL, fit=330)
         b += t(fam, "Regular", "Sphinx of black quartz, judge my vow. 0123456789", 46, 400, y + 76, INK, fit=1150)
-    return w, row * 8 + 60, b
+    return w, row * len(C.FAMILIES) + 60, b
 
 
 def weights():

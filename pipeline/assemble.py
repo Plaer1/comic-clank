@@ -14,11 +14,16 @@ from .glyphs import G, GlyphSet
 
 
 def legacy_family(fam, weight):
-    """nameID 1. Over 31 characters Word on Windows falls back on accented letters: the weight is abbreviated."""
+    """nameID 1. Over 31 characters Word on Windows falls back on accented letters: the weight is abbreviated
+    (Med, Semi: prefixes of the weight, so the full name still begins with nameID 1), then "Dyslexic" too
+    (Comic Clank Serif Dyslexic Mono is 31 characters: no room for a weight). Lt and Dys are no prefixes."""
     if weight in ("Regular", "Bold"):
         return fam
-    full = f"{fam} {weight}"
-    return full if len(full) <= 31 else fam + " " + {"Medium": "Med", "SemiBold": "Semi"}[weight]  # a prefix of the weight: the full name must begin with nameID 1
+    short = {"Light": "Lt", "Medium": "Med", "SemiBold": "Semi"}[weight]
+    for name in (f"{fam} {weight}", f"{fam} {short}", f"{fam.replace('Dyslexic', 'Dys')} {short}"):
+        if len(name) <= 31:
+            return name
+    raise ValueError(f"no family name of 31 characters for {fam} {weight}")
 
 
 def names(i, fam, weight, italic):

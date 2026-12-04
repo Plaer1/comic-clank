@@ -10,7 +10,8 @@ Contract:
 Rules:
   - Neue-origin glyphs are Neue's own drawings: never redrawn.
   - A composite is redrawn when any component is Neue-origin or was itself redrawn
-    (nested composites go depth first). Pure-Fira composites are already consistent.
+    (nested composites go depth first). Pure-Fira composites are already consistent, but for the
+    Greek letters with breathings, accents or iota (polytonic): all of them are redrawn.
   - Anchors come from the .glyphs sources (Neue middle master, Fira Light master).
     They're mapped onto the current, transformed outline relative to the source bbox:
     x proportionally, y as an offset from the nearer of ymin/ymax (proportional in
@@ -21,6 +22,9 @@ Rules:
   - `a_b_c.liga` composites follow the S6 contract (adv = adv(c), art from -(adv(a)+adv(b))):
     each component's ink centre keeps its spot in its Fira char cell, remapped to the new widths.
   - Flipped components are mirrored against their new advance / ink height (`existential`).
+    In an italic our parts are already slanted, and a flip turns a slant backwards: there the
+    flip is made on the upright shape and slanted again, so ∀ ∃ ␦ lean like the rest (_part).
+    Tiles italic.py keeps upright (gs.upright) are flipped as they are.
   - Ink may overhang the box by OVERHANG beyond the base's own overhang; past that the
     advance grows (and the glyph shifts right for a left overhang).
   - Redrawn glyphs get origin="built" and keep `components`, so a later stage can rerun this.
@@ -41,6 +45,8 @@ from pathops import PathOpsError
 
 from .geom import bounds, clean, embolden, intersect, is_empty, remap, thin, translate, union
 from .glyphs import GlyphSet
+from .italic import OY  # the slant origin of italicize
+from .sans import components
 
 SOURCES = {  # origin -> [(file, master index, units scale)]
     "neue": [("comic-neue/ComicNeue_Roman.glyphs", 1), ("comic-neue/ComicNeue_Italics.glyphs", 1)],
@@ -112,6 +118,20 @@ def _anchors(g, src_name, italic):
 def _transform(p, t):
     (xx, xy), (yx, yy) = t
     return remap(p, lambda x, y: (xx * x + yx * y, xy * x + yy * y))
+
+
+def _part(p, t, tan=0.0, dy=0.0):
+    """One of our parts under Fira's transform t (None: as it is). tan: the part's slant (0 when
+    upright). A flip (negative determinant: ∀ from A, ∃ from E) of a slanted part would lean it
+    backwards, so it is unslanted, flipped and slanted again about OY, as italicize slants
+    Fira's own composites; Fira's raise dy of the part is slanted with it (dy * tan to the right)."""
+    if not t:
+        return p
+    (xx, xy), (yx, yy) = t
+    if not tan or xx * yy - xy * yx >= 0:
+        return _transform(p, t)
+    q = _transform(remap(p, lambda x, y: (x - (y - OY) * tan, y)), t)
+    return remap(q, lambda x, y: (x + (y + dy - OY) * tan, y))
 
 
 @lru_cache(maxsize=None)
@@ -201,7 +221,7 @@ def _liga_parts(name):
     return stem.split("_") if ".liga" in name and "_" in stem else None
 
 
-def _ligature(g, ts, parts, out, fira):
+def _ligature(g, ts, parts, out, fira, slope):
     """S6 contract: stands at the last char, adv = adv(last), art spans [-(adv(a)+adv(b)), adv(c)].
     Each component keeps its ink centre at the same spot of the same char cell as in Fira."""
     n = len(parts)
@@ -216,7 +236,7 @@ def _ligature(g, ts, parts, out, fira):
     path = None
     for (comp, dx, dy), t in zip(g.components, ts):
         cg, fg = out[comp], fira.get(comp)
-        cp = _transform(cg.path, t) if t else cg.path
+        cp = _part(cg.path, t, slope(comp))
         if is_empty(cp):
             continue
         dx, dy = _refit(t, dx, dy, cg, fg)
@@ -232,7 +252,7 @@ def _ligature(g, ts, parts, out, fira):
 PICTURE_GAP = 14  # white the small letters of a control picture keep between them
 
 
-def _picture(g, ts, out, fira):
+def _picture(g, ts, out, fira, slope):
     """A control picture (U+2400-243F: NUL, DLE ...): Fira sets three small letters side by side,
     200 units apart. Each of ours goes where Fira's stands: same ink centre, same foot. They were
     placed as marks on the first letter, which piled all three onto it. Our letters are wider than
@@ -240,7 +260,7 @@ def _picture(g, ts, out, fira):
     parts = []
     for (comp, dx, dy), t in zip(g.components, ts):
         cg, fg = out[comp], fira.get(comp)
-        cp = _transform(cg.path, t)
+        cp = _part(cg.path, t, slope(comp))
         if is_empty(cp):
             continue
         tc = topology.of_path(cp)
@@ -277,7 +297,11 @@ def _picture(g, ts, out, fira):
 
 
 def _is_italic(gs):
-    """Slant check on `l`: stem centre drifts right going up."""
+    """A set italicize made (gs.upright, carried by copy_meta) is italic. Otherwise the slant check on `l`:
+    stem centre drifts right going up. The `l` alone read the heavy Dyslexic l (Medium-Bold Italic: its
+    foot joins the stem at y=100) as upright, so those italics were spaced and composed as uprights."""
+    if getattr(gs, "upright", None):
+        return True
     l = gs.get("l")
     if l is None:
         return False
@@ -291,6 +315,33 @@ def _is_italic(gs):
     return cx[1] - cx[0] > 30
 
 
+JOIN_REACH, JOIN_OVER = 120, 4  # units a detached piece is moved to reach the piece it belongs to, and overlaps it
+
+
+def _rejoin(path, ref):
+    """Fira draws `$>` and `<$>` in one piece; comicify leaves the < and > 15-20 units off the $ at Light and
+    Regular (a thin joint) and joined from Medium up. Each detached piece moves the shortest way until it
+    touches (overlapping by JOIN_OVER), so the pieces are the same at every weight."""
+    want, parts = topology.of_path(ref), components(path)
+    if not want or len(parts) <= want[0]:
+        return path
+    base = max(parts, key=lambda q: abs(q.area))
+    out = base
+    for q in sorted((q for q in parts if q is not base), key=lambda q: abs(sum(bounds(q)[::2]) / 2 - sum(bounds(base)[::2]) / 2)):
+        best = None
+        for k in range(16):
+            ux, uy = math.cos(k * math.pi / 8), math.sin(k * math.pi / 8)
+            for d in range(0, min(JOIN_REACH, best[0] if best else JOIN_REACH) + 2, 2):
+                if not is_empty(intersect(out, translate(q, ux * d, uy * d))):
+                    best = (d, ux, uy)
+                    break
+        if best is None:
+            return path
+        d, ux, uy = best
+        out = union(out, translate(q, ux * (d + JOIN_OVER), uy * (d + JOIN_OVER)))
+    return out
+
+
 def _attach(path, cp, ox, oy):
     """A part the source fuses to its letter landed clear of it (the italic ogonek of uni04BE):
     slide it the shortest way, up or sideways, until it touches."""
@@ -301,11 +352,26 @@ def _attach(path, cp, ox, oy):
     return ox, oy
 
 
+# The smooth breathing is the mirror image of the rough one (U+1FFE) in Fira, set from the comma below. Ours is Neue's, with
+# a comma's foot: rebuilt from it, ἀ had 1.4 times the breathing ἁ has (0.75 in the flat base). Both stay Fira's.
+FIRA_OWN = {"uni1FBF", "uni1FBD"}
+COMMA = {"uni0162": "uni021A", "uni0163": "uni021B"}  # Ţ ţ have the comma of Ț ț, as Comic Neue's (Fira hangs a cedilla under them, which Bold has no room for)
+
+
+def polytonic(g):
+    """A Greek letter with breathings, accents or iota (U+1F00-1FFF) that Fira composes. Redrawn from its parts also where
+    they are all Fira's: one in three (ὰ ᾲ ᾼ Ἀ) has a part of Neue's and is, and the others, styled whole, had another iota
+    (in the Dyslexic families heavy under ᾳ ᾁ ῼ, light under ᾲ ᾼ ῌ) and an α a little unlike α (Sans Regular ᾳ ἂ, Bold ᾁ)."""
+    return len(g.components) > 1 and any(0x1F00 <= u <= 0x1FFF for u in g.unicodes)
+
+
 def recompose(gs):
     italic = _is_italic(gs)
     tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
     src_name = {merged: neue for neue, merged in getattr(gs, "neue_names", {}).items()}
     transforms = _fira_transforms()
+    upright = getattr(gs, "upright", set())  # tiles italicize kept upright: no slant to keep
+    slope = lambda comp: 0.0 if comp in upright and out[comp].origin == "fira" else tan  # noqa: E731
     out = GlyphSet(gs).copy_meta(gs)
     state = {}  # name -> True if changed (Neue-origin or redrawn)
 
@@ -322,6 +388,17 @@ def recompose(gs):
         a, b = (topology.of_path(fira[n].path) if n in fira else None for n in (name, base_name))
         return bool(a and b and a[0] <= b[0])
 
+    def fused(prev, comp, dx, dy, t):
+        """Fira's own part touches Fira's earlier parts as Fira places them (the ogonek of iogonek.cv03 on
+        the stem, whatever else the glyph has: its dot keeps `joined` from seeing it). prev: [(name, dx, dy, t)]."""
+        if comp not in fira:
+            return False
+        c = translate(_transform(fira[comp].path, t) if t else fira[comp].path, dx, dy)
+        for n, x, y, tt in prev:
+            if n in fira and not is_empty(intersect(translate(_transform(fira[n].path, tt) if tt else fira[n].path, x, y), c)):
+                return True
+        return False
+
     def visit(name):
         if name in state:
             return state[name]
@@ -329,34 +406,45 @@ def recompose(gs):
         g = out.get(name)
         if g is None:
             return False
-        if g.origin == "neue" or not g.components:  # Neue drew its own accented glyphs
+        if g.origin == "neue" or not g.components or name in FIRA_OWN:  # Neue drew its own accented glyphs
             state[name] = g.origin == "neue"
             return state[name]
+        if name in COMMA and visit(COMMA[name]):
+            twin = out[COMMA[name]]
+            out[name] = g.with_(path=twin.path, adv=twin.adv, components=twin.components, origin="built")
+            state[name] = True
+            return True
         kids = [visit(c) for c, _, _ in g.components if c in out]
-        if not any(kids) or any(c not in out for c, _, _ in g.components):
+        if not (any(kids) or polytonic(g)) or any(c not in out for c, _, _ in g.components):
             return False
         ts = transforms.get(name, [None] * len(g.components))
         parts = _liga_parts(name)
         if parts:
-            path, adv = _ligature(g, ts, parts, out, fira)
+            path, adv = _ligature(g, ts, parts, out, fira, slope)
             out[name] = g.with_(path=path, adv=adv, origin="built")
             state[name] = True
             return True
         if len(g.components) > 1 and all(t is not None for t in ts) and g.unicodes and all(0x2400 <= u <= 0x243F for u in g.unicodes):
-            out[name] = g.with_(path=_picture(g, ts, out, fira), origin="built")
+            out[name] = g.with_(path=_picture(g, ts, out, fira, slope), origin="built")
             state[name] = True
             return True
         base_name, bdx, bdy = g.components[0]
         base = out[base_name]
         bdx, bdy = _refit(ts[0], bdx, bdy, base, fira.get(base_name))
-        path = translate(_transform(base.path, ts[0]) if ts[0] else base.path, bdx, bdy)
+        path = translate(_part(base.path, ts[0], slope(base_name), bdy), bdx, bdy)
         shift = lambda a, ox, oy: {k: (x + ox, y + oy) for k, (x, y) in a.items() if not k.startswith("_")}
+        # Fira's offsets at wght 400, where its anchors are read: `trust` below is asked once, not per weight. Asked of
+        # this weight's own offsets, 100-odd composites took the anchor at some weights and the fallback at others
+        # (Į's ogonek: at the foot's right end up to Regular, under its middle from Medium; ų Ľ Й Ὠ)
+        own = fira[name].components if name in fira else ()
+        at400 = own if [c for c, _, _ in own] == [c for c, _, _ in g.components] else g.components
         # (anchors on the new outline, anchors on Fira's original) per placed component
-        placed = [(shift(anchors_of(base_name, base), bdx, bdy), shift(fira_anchors(base_name), bdx, bdy))]
+        placed = [(shift(anchors_of(base_name, base), bdx, bdy), shift(fira_anchors(base_name), *at400[0][1:]))]
         placed_base = path
-        for (comp, dx, dy), t in zip(g.components[1:], ts[1:]):
+        earlier = [(*g.components[0], ts[0])]  # Fira's own parts before this one (for `fused`)
+        for (comp, dx, dy), (_, rdx, rdy), t in zip(g.components[1:], at400[1:], ts[1:]):
             cg = out[comp]
-            cp = cg.path if t is None else _transform(cg.path, t)
+            cp = _part(cg.path, t, slope(comp))
             ma = anchors_of(comp, cg) if t is None else {}
             fm = fira_anchors(comp) if t is None else {}
             off = None
@@ -367,21 +455,35 @@ def recompose(gs):
                     # trust the anchor only if Fira itself placed this mark by it (Ldot isn't)
                     if key in fm and key[1:] in fa:
                         fx, fy = fa[key[1:]][0] - fm[key][0], fa[key[1:]][1] - fm[key][1]
-                        if abs(fx - dx) <= ANCHOR_TOL and abs(fy - dy) <= ANCHOR_TOL:
+                        if abs(fx - rdx) <= ANCHOR_TOL and abs(fy - rdy) <= ANCHOR_TOL:
                             off = (pa[key[1:]][0] - ma[key][0], pa[key[1:]][1] - ma[key][1])
                     break
                 if off:
                     break
             ox, oy = off or _fallback(comp, base_name, dx, dy, t, placed_base, cp, tan)
-            if joined(name, base_name) and is_empty(intersect(path, translate(cp, ox, oy))):
+            if (joined(name, base_name) or (not g.unicodes and fused(earlier, comp, dx, dy, t))) \
+                    and is_empty(intersect(path, translate(cp, ox, oy))):
                 ox, oy = _attach(path, cp, ox, oy)
+            earlier.append((comp, dx, dy, t))
             path = union(path, translate(cp, ox, oy))
-            placed.append((shift(ma, ox, oy), shift(fm, dx, dy)))
-        path, adv = _fit_box(path, base, bdx, fira.get(name))
+            placed.append((shift(ma, ox, oy), shift(fm, rdx, rdy)))
+        flip = ts[0] and ts[0][0][0] * ts[0][1][1] - ts[0][0][1] * ts[0][1][0] < 0
+        if flip and not g.unicodes and len(g.components) == 1 and name in fira \
+                and topology.of_path(path) != topology.of_path(fira[name].path):
+            # our part lacks what Fira's flipped part has (Comic Neue's plain 0 for Fira's slashed one in
+            # zero.cv12, the reversed slash): Fira's own drawing stays, as zero.cv11 and cv13 do
+            state[name] = False
+            return False
+        # a mirrored base stands in its own advance: Fira's offset there is the mirror's, not a shift
+        # (it had put the limit past the box, so an italic ␦ leaning right never got room)
+        path, adv = _fit_box(path, base, 0.0 if ts[0] and ts[0][0][0] < 0 else bdx, fira.get(name))
         out[name] = g.with_(path=path, adv=adv, origin="built")
         state[name] = True
         return True
 
     for n in list(out.keys()):
         visit(n)
+    for n in ("dollar_greater.liga", "less_dollar_greater.liga"):
+        if n in out and n in fira:
+            out[n] = out[n].with_(path=_rejoin(out[n].path, fira[n].path))
     return out

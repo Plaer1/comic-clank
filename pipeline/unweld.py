@@ -90,14 +90,17 @@ def _clear(parts, move, k, t, others, r):
     return True
 
 
-def _step(parts, welds, gap, near=NEAR):
+def _step(parts, welds, gap, near=NEAR, bar=False):
     """parts joined again, each stepped `gap` away from the weld it shares with a placed piece.
-    The largest piece stays put. welds: (i, j) -> (x, y) where parts i and j meet.
+    The largest piece stays put; bar: the one with the largest box, a fraction's bar. (By ink it was the bar at
+    some weights and a figure at others: the bar of Medium Italic ⅔ then walked 65 units right, off its figures.)
+    welds: (i, j) -> (x, y) where parts i and j meet.
     The step goes straight away from the weld; where that does not clear the placed pieces (an
     accent beside the slanted leg of A slid down along it; a breathing between its letter and a
     circumflex bounced between the two), it goes sideways or up/down instead, or the other piece
     of the pair steps away."""
-    move = {max(range(len(parts)), key=lambda k: abs(parts[k].area)): (0.0, 0.0)}
+    extent = lambda c: (bounds(c)[2] - bounds(c)[0]) * (bounds(c)[3] - bounds(c)[1])  # noqa: E731
+    move = {max(range(len(parts)), key=lambda k: extent(parts[k]) if bar else abs(parts[k].area)): (0.0, 0.0)}
     free = set()  # placed without an anchor, and nothing placed from them yet
     while len(move) < len(parts):
         step = None
@@ -142,27 +145,47 @@ def _step(parts, welds, gap, near=NEAR):
 
 
 def _welds(parts, box, near):
-    """(i, j) -> where pieces i and j are closer than 2 * near."""
-    welds = {}
+    """(i, j) -> where pieces i and j are closer than 2 * near. skia's offsets now and then return rubbish:
+    the ring of 🆭 grown by 7 came back with its outer contour shrunk and its counter wound like ink, so the
+    M inside read as welded to the ring at any distance and nudge shrank it pass after pass (Medium: to a
+    third). A weld is taken only when each piece grown by 2 near + 1 reaches the other, too: two more growths, of
+    both pieces and at another radius, that would both have to fail the same way. The unit more keeps a pair on
+    the line a weld, as before: SemiBold Greek breathings 13.8 to 14.3 units under the perispomeni met at 7 + 7
+    and missed at 14 (skia's offset of a curve), and were left that close."""
+    welds, grown = {}, {}
+
+    def g(k, r):
+        if (k, r) not in grown:
+            grown[k, r] = embolden(parts[k], r)
+        return grown[k, r]
     for i in range(len(parts)):
         for j in range(i + 1, len(parts)):
             a, b = box[i], box[j]
             if a[0] - b[2] > 2 * near or b[0] - a[2] > 2 * near or a[1] - b[3] > 2 * near or b[1] - a[3] > 2 * near:
                 continue
             try:
-                z = intersect(embolden(parts[i], near), embolden(parts[j], near))
+                z = intersect(g(i, near), g(j, near))
+                if is_empty(z) or is_empty(intersect(g(i, 2 * near + 1), parts[j])) or is_empty(intersect(parts[i], g(j, 2 * near + 1))):
+                    continue
             except PathOpsError:
                 continue  # skia cannot say: leave this pair as it is
-            if not is_empty(z):
-                welds[i, j] = _mid(z)
+            welds[i, j] = _mid(z)
     return welds
 
 
-def nudge(p, near=NEAR, gap=GAP, dots=True):
+def blob(p):
+    """A round blob: about as wide as tall, and filling its box like a disc does; or a quote stroke."""
+    x0, y0, x1, y1 = bounds(p)
+    w, h = x1 - x0, y1 - y0
+    return 0.3 < w / max(h, 1) < 1.45 and abs(p.area) > (0.68 if w > 0.7 * h else 0.55) * w * h
+
+
+def nudge(p, near=NEAR, gap=GAP, dots=True, bar=False):
     """Pieces closer than 2 * near weld in the curve refit or at small sizes (Bold l and its
     middle dot): step them apart. None when nothing is that close.
     dots=False: without the dot spacing. Spacing a breathing and its accent can push one into the
-    capital beside it (Mono Ἲ: the pass then gave up and left them 4 units apart)."""
+    capital beside it (Mono Ἲ: the pass then gave up and left them 4 units apart).
+    bar: a fraction (_step)."""
     every = components(p)
     parts = [c for c in every if abs(c.area) >= topology.DUST]  # specks are no pieces: they go
     if len(parts) < 2:
@@ -173,11 +196,7 @@ def nudge(p, near=NEAR, gap=GAP, dots=True):
     # text sizes. Each such pair is moved apart, half the missing white to either side.
     moved, first = False, list(parts)
 
-    def dot(i):  # a round blob: about as wide as tall, and filling its box like a disc does
-        x0, y0, x1, y1 = box[i]
-        w, h = x1 - x0, y1 - y0
-        return 0.3 < w / max(h, 1) < 1.45 and abs(parts[i].area) > (0.68 if w > 0.7 * h else 0.55) * w * h  # or a quote stroke
-    order = sorted((i for i in range(len(parts)) if dot(i)), key=lambda i: box[i][0]) if dots else []
+    order = sorted((i for i in range(len(parts)) if blob(parts[i])), key=lambda i: box[i][0]) if dots else []
     for a, b in zip(order, order[1:]):
         (ax0, ay0, ax1, ay1), (bx0, by0, bx1, by1) = box[a], box[b]
         wa, ha, wb, hb = ax1 - ax0, ay1 - ay0, bx1 - bx0, by1 - by0
@@ -206,7 +225,7 @@ def nudge(p, near=NEAR, gap=GAP, dots=True):
             moved = True
     welds = _welds(parts, box, near)
     if moved and set(welds) - set(_welds(first, [bounds(c) for c in first], near)):
-        return nudge(p, near, gap, False)  # the spacing pushed a dot against another piece: without it
+        return nudge(p, near, gap, False, bar)  # the spacing pushed a dot against another piece: without it
     if not welds:
         if not moved and len(parts) == len(every):
             return None
@@ -215,28 +234,36 @@ def nudge(p, near=NEAR, gap=GAP, dots=True):
             out.addPath(c)
         return clean(out)
     # a piece that sits inside another (the C in ©, the figure in its ring) cannot step away:
-    # any way it goes it nears the ring. It is drawn a little smaller about its own middle.
-    small = {}
-    for (i, j) in list(welds):
-        a, b = (i, j) if abs(parts[i].area) < abs(parts[j].area) else (j, i)
+    # any way it goes it nears the ring. It is drawn a little smaller about its own middle. So are two pieces
+    # inside one ring that are close to each other (🅯's head and body: at Bold the head had no way to step but
+    # sideways, six times over, off the body)
+    def inside(a, b):  # in one of its counters, not just within its box
         ax0, ay0, ax1, ay1 = box[a]
         cs = list(parts[b].contours)
         outer = max(cs, key=lambda c: abs(c.area)).clockwise
-        inside = any(c.clockwise != outer and c.bounds[0] <= ax0 and c.bounds[1] <= ay0 and c.bounds[2] >= ax1
-                     and c.bounds[3] >= ay1 for c in cs)   # in one of its counters, not just within its box
-        if inside:
-            small[a] = max(0.85, 1 - 2 * (gap - near) / max(min(ax1 - ax0, ay1 - ay0), 1.0))
+        return any(c.clockwise != outer and c.bounds[0] <= ax0 and c.bounds[1] <= ay0 and c.bounds[2] >= ax1
+                   and c.bounds[3] >= ay1 for c in cs)
+
+    small = {}
+    for (i, j) in list(welds):
+        a, b = (i, j) if abs(parts[i].area) < abs(parts[j].area) else (j, i)
+        ring = inside(a, b)
+        both = not ring and any(k not in (i, j) and inside(i, k) and inside(j, k) for k in range(len(parts)))
+        for c, sides in ((a, 2),) if ring else ((i, 1), (j, 1)) if both else ():
+            x0, y0, x1, y1 = box[c]
+            small[c] = min(small.get(c, 1.0), max(0.85, 1 - sides * (gap - near) / max(min(x1 - x0, y1 - y0), 1.0)))
+        if ring or both:
             del welds[i, j]
     for a, k in small.items():
         cx, cy = _mid(parts[a])
         parts[a] = remap(parts[a], lambda x, y, k=k, cx=cx, cy=cy: (cx + (x - cx) * k, cy + (y - cy) * k))
     try:
-        out = _step(parts, welds, gap - near)
+        out = _step(parts, welds, gap - near, bar=bar)
     except PathOpsError:
         out = None
     if out is not None and topology.of_path(out) == topology.of_path(p):
         return out
-    return nudge(p, near, gap, False) if moved else None
+    return nudge(p, near, gap, False, bar) if moved else None
 
 
 def spread(parts, s):
@@ -317,6 +344,227 @@ def split(p, want, gap=GAP):
     return None
 
 
+SHARE_STEP = 6.0  # units the cores grow per round when they share out a broad weld
+
+
+def _unite(ps):
+    out = Path()
+    for q in ps:
+        out.addPath(q)
+    return clean(out)
+
+
+def _axis(c):
+    """(centre, unit direction along, half length along, half width across) of a contour's points."""
+    pts = [pt for _, seg in _cubic(c) for pt in seg]
+    n = len(pts)
+    cx, cy = sum(x for x, _ in pts) / n, sum(y for _, y in pts) / n
+    sxx = sum((x - cx) ** 2 for x, _ in pts)
+    syy = sum((y - cy) ** 2 for _, y in pts)
+    sxy = sum((x - cx) * (y - cy) for x, y in pts)
+    a = 0.5 * math.atan2(2 * sxy, sxx - syy)
+    ux, uy = math.cos(a), math.sin(a)
+    along = [(x - cx) * ux + (y - cy) * uy for x, y in pts]
+    across = [-(x - cx) * uy + (y - cy) * ux for x, y in pts]
+    return (cx, cy), (ux, uy), max(map(abs, along)), max(map(abs, across))
+
+
+def _band(centre, u, half, width):
+    """A rectangle about `centre`, 2 half long along the unit direction u and `width` across it."""
+    (cx, cy), (ux, uy) = centre, u
+    pts = [(cx + s * ux - t * uy, cy + s * uy + t * ux) for s, t in
+           ((-half, -width / 2), (half, -width / 2), (half, width / 2), (-half, width / 2))]
+    q = Path()
+    pen = q.getPen()
+    pen.moveTo(pts[0])
+    for pt in pts[1:]:
+        pen.lineTo(pt)
+    pen.closePath()
+    return q
+
+
+def share(p, want, gap=GAP, step=SHARE_STEP, holes=None, seeds=None):
+    """p as `want` pieces where a weld is too broad to have a neck (Bold Italic ™: the bar of the T runs
+    into the M over its whole height, so a thinning frees the two only when the strokes are gone), or None.
+    The cores of the deepest thinning that still has `want` of them share the ink out: each grows inside
+    the ink a step at a time onto ink no other core reaches in that step (so a stem goes with the piece it
+    hangs from); ink two reach at once goes to neither: the seam. The seam is cut `gap` wide, straight when
+    it is straight, its new corners rounded. No piece moves. Callers only use it where each wanted piece is
+    one character (unweld: ™ = T M, `*>`), so the cores stand for the characters. holes: also accepted as
+    the result's count of holes (the reference's). seeds: cores given (the characters' columns, _side_by_side)."""
+    for dx, dy in ((0.0, 0.0), (0.013, 0.007)):  # skia fails now and then: once more a hair off
+        try:
+            q = _share(translate(p, dx, dy) if dx else p, want, gap, step, holes,
+                       [translate(c, dx, dy) for c in seeds] if seeds and dx else seeds)
+            return translate(q, -dx, -dy) if dx and q is not None else q
+        except PathOpsError:
+            continue
+    return None
+
+
+def _side_by_side(p, want):
+    """Seeds for `want` letters set side by side (a control picture, a ligature of two characters): the pieces
+    of p, the widest cut into as many equal columns as it must hold letters, the middle third of each column.
+    None if p has no room."""
+    parts = sorted((c for c in components(p) if abs(c.area) >= topology.DUST), key=lambda c: bounds(c)[2] - bounds(c)[0])
+    if not parts or len(parts) >= want:
+        return None
+    wide, n = parts[-1], want - len(parts) + 1
+    x0, y0, x1, y1 = bounds(wide)
+    w = (x1 - x0) / n
+    cols = [intersect(wide, rect(x0 + (i + 1 / 3) * w, y0 - 1, x0 + (i + 2 / 3) * w, y1 + 1)) for i in range(n)]
+    return None if any(is_empty(c) for c in cols) else parts[:-1] + cols
+
+
+def _share(p, want, gap, step, holes=None, seeds=None):
+    t = topology.of_path(p)
+    ok = {(want, t[1]), (want, holes if holes is not None else t[1])} if t else set()
+    if not t or t[0] >= want:
+        return None
+    for d in DEPTHS if seeds is None else ():
+        core = thin(p, d)
+        tc = topology.of_path(core)
+        if not tc or tc[0] > want:
+            break
+        if tc[0] == want:
+            seeds = [c for c in components(core) if abs(c.area) >= topology.DUST]
+    if not seeds or len(seeds) != want:
+        return None
+    if any(all(is_empty(intersect(s, c)) for s in seeds) for c in components(p) if abs(c.area) >= topology.DUST):
+        return None  # a piece with no core of its own (a thin mark): the cores are not the characters
+    taken = [intersect(c, p) for c in seeds]
+    area = [abs(c.area) for c in taken]
+    for _ in range(200):
+        grown = [intersect(embolden(c, step), p) for c in taken]
+        taken = [clean(difference(grown[i], difference(_unite([grown[j] for j in range(want) if j != i]), taken[i])))
+                 for i in range(want)]
+        now = [abs(c.area) for c in taken]
+        if all(abs(a - b) < 1 for a, b in zip(now, area)):
+            break
+        area = now
+    seam = difference(p, _unite(taken))
+    for zone in (False, True):
+        if zone:
+            # where two fronts met exactly the seam has no width, and its pieces left the two joined (Dyslexic
+            # Medium ␅, N into Q): the band where two pieces come within 2 steps of each other is the seam
+            seam = _unite([intersect(intersect(embolden(taken[i], step), embolden(taken[j], step)), p)
+                           for i in range(want) for j in range(i + 1, want)])
+        cut = Path()
+        for c in components(seam):
+            if abs(c.area) < topology.DUST:
+                continue
+            if sum(not is_empty(intersect(embolden(c, 1.5), r)) for r in taken) < 2:
+                return None  # ink no core reached: not a seam between two of them
+            centre, u, half, thick = _axis(c)
+            reach = intersect(embolden(c, gap), embolden(p, 1))  # only ink next to the seam goes
+            if thick <= (2 if zone else 1) * step + 2:  # a straight seam: a straight cut, both ends level
+                cut.addPath(intersect(_band(centre, u, half + gap, gap), reach))
+            else:
+                cut.addPath(intersect(embolden(c, max((gap - (2 if zone else 1) * step) / 2, 1.0)), reach))
+        q = clean(difference(p, clean(cut)))
+        tq = topology.of_path(q)
+        if tq in ok and abs(q.area) >= 0.95 * abs(p.area):
+            near = embolden(clean(cut), gap)
+            soft = clean(union(difference(q, near), intersect(round_corners(q, gap / 3), near)))
+            return soft if topology.of_path(soft) == tq else q
+    return None
+
+
+JOIN_MOST = 40.0     # units: two pieces this close that are one piece by design are bridged (unweld.join)
+JOIN_POCKET = 6000.0  # units^2: white a bridge walls in (the cup of Ԩ's hook round the stem's foot) is filled up to this
+
+
+def _gap(a, b, most):
+    """White between pieces a and b (to 0.5 units), or None if more than `most`."""
+    x0, y0, x1, y1 = bounds(a)
+    u0, v0, u1, v1 = bounds(b)
+    if u0 - x1 > most or x0 - u1 > most or v0 - y1 > most or y0 - v1 > most:
+        return None
+    if not is_empty(intersect(embolden(a, most / 2), embolden(b, most / 2))):
+        lo, hi = 0.0, most / 2
+        while hi - lo > 0.25:
+            m = (lo + hi) / 2
+            lo, hi = (m, hi) if is_empty(intersect(embolden(a, m), embolden(b, m))) else (lo, m)
+        return 2 * lo
+    return None
+
+
+def join(p, want, most=JOIN_MOST):
+    """p with its nearest pieces bridged, where they stand under `most` apart, until it has `want`
+    pieces, or None. The bridge is what a closing fills between the two, there only (Light Ԩ: the hook
+    12 units under its stem). skia fails now and then: once more a hair off (Dyslexic Light Italic Ԩ)."""
+    for dx, dy in ((0.0, 0.0), (0.013, 0.007), (0.31, 0.17)):
+        q = _join(translate(p, dx, dy) if dx else p, want, most)
+        if q is not None:
+            return translate(q, -dx, -dy) if dx else q
+    return None
+
+
+def _join(p, want, most):
+    t = topology.of_path(p)
+    if not t or t[0] <= want:
+        return None
+    q = clean(p)
+    try:
+        for _ in range(t[0] - want):
+            parts = [c for c in components(q) if abs(c.area) >= topology.DUST]
+            best = None
+            for i in range(len(parts)):
+                for j in range(i + 1, len(parts)):
+                    g = _gap(parts[i], parts[j], most)
+                    if g is not None and (best is None or g < best[0]):
+                        best = (g, i, j)
+            if best is None:
+                return None
+            g, i, j = best
+            a, b = parts[i], parts[j]
+            both = union(a, b)
+            for r in (g / 2 + 2.0, g / 2 + 3.0, g / 2 + 4.5):  # (skia fails on some radii: Dyslexic Light Italic Ԩ)
+                try:
+                    near = embolden(intersect(embolden(a, r), embolden(b, r)), r)
+                    got = clean(union(q, intersect(difference(thin(embolden(both, r), r), both), near)))
+                except PathOpsError:
+                    continue
+                tg = topology.of_path(got)
+                if tg and tg[0] == len(parts) - 1:  # the two are one now (a bridge that misses both is no bridge)
+                    q = got
+                    break
+            else:
+                return None
+        tq = topology.of_path(q)
+        if tq and tq[0] == want and tq[1] > t[1]:
+            # the two met at two places (a hook under its stem, its cup round the stem's foot): the white the
+            # bridge walled in is filled, up to the size of a small counter
+            cs = [c for c in q.contours if abs(c.area) >= topology.DUST]
+            outer = max(cs, key=lambda c: abs(c.area)).clockwise
+            holes = sorted((c for c in cs if c.clockwise != outer), key=lambda c: abs(c.area))[:tq[1] - t[1]]
+            if all(abs(c.area) < JOIN_POCKET for c in holes):
+                kept = Path()
+                for c in cs:
+                    if not any(c is h for h in holes):
+                        c.draw(kept.getPen())
+                q = clean(kept)
+    except PathOpsError:
+        return None
+    return q if topology.of_path(q) == (want, t[1]) else None
+
+
+@lru_cache(maxsize=None)
+def picture_letters():
+    """Control picture (U+2400-243F) glyph name -> the letters Fira sets in it (its components): one
+    piece each here, its K too (compose._picture joins the two pieces of K)."""
+    return {n: len(g.components) for n, g in glyphs.fira(400.0).items()
+            if g.unicodes and 0x2400 <= g.unicodes[0] <= 0x243F and g.components}
+
+
+def _chars(g):
+    """How many characters a glyph stands for: ™ 2 (T M), ¼ 3, `asterisk_greater.liga` 2, ä 1."""
+    if g.unicodes:
+        return sum(not unicodedata.combining(c) for c in unicodedata.normalize("NFKD", chr(g.unicodes[0])))
+    base = g.name.split(".")[0]
+    return len(base.split("_"))
+
+
 def tuck_in(gs):
     """Proportional families: an accented letter whose marks hang out of its cell much further
     than its plain letter does gets the room (Fira draws the breathings of Greek capitals 200
@@ -370,8 +618,11 @@ def dehair(gs, r=4.0, least=0.006):
             # filled a wedge into ϝ and cut its tail): the result must lie inside the glyph, in its box
             inside = abs(difference(q, embolden(p, 0.75)).area) < 0.002 * a and all(
                 abs(u - v) <= r + 1 for u, v in zip(bounds(q), bounds(p)))
+            # and it keeps the core (the glyph thinned a little more): the growth back, a union with an unclean
+            # stroke, now and then drops a whole stroke (Slab SemiBold %% cv18: half a slash, 13.6% of the ink)
+            whole = abs(difference(thin(p, r + 0.5), q).area) < 0.002 * a
             # same pieces and holes; or one hole fewer for very little ink: a counter walled by a hairline loop
-            if tp and tq and inside and least < lost < 0.15 and (tq == tp or (tq[0] == tp[0] and tq[1] == tp[1] - 1 and lost < 0.04)):
+            if tp and tq and inside and whole and least < lost < 0.15 and (tq == tp or (tq[0] == tp[0] and tq[1] == tp[1] - 1 and lost < 0.04)):
                 new[name] = snap(q, g.path)
         except PathOpsError:
             continue
@@ -425,10 +676,16 @@ def _uncork(p, want):
     return None
 
 
+POCKET = 3000.0  # units^2: a pocket this small that only another weight of an upstream master draws is filled
+
+
 def unbubble(gs, most=6000.0):
     """A counter the upstream drawing does not have, walled by a thin loop (the bubble on the arm of
     the SemiBold Italic combining r): the hole is filled. Only small holes, only where no upstream
-    master draws that many. A large one is a counter of the letter closed by a weld: see _uncork."""
+    master draws that many. A large one is a counter of the letter closed by a weld: see _uncork.
+    Where an upstream master draws the hole at another weight only, a pocket under POCKET is filled
+    too (Bold ⊮: the slash meets the stem under the bar, as in Fira's Bold; every other weight is open
+    there): one structure at every weight."""
     ok, new, by = topology.also_ok(), {}, gs.by_unicode()
     ref = dict(topology.reference())
     for u, ch in zip(range(0x363, 0x370), "aeioucdhmrtvx"):  # combining small letters: drawn here from our own letters
@@ -442,12 +699,17 @@ def unbubble(gs, most=6000.0):
         try:
             p = clean(g.path)
             t = topology.of_path(p)
-            if not t or t[1] <= ref[u][1] or t in ok.get(u, ()) or t[0] != ref[u][0]:
+            if not t or t[1] <= ref[u][1] or t[0] != ref[u][0]:
                 continue
+            excused = t in ok.get(u, ())  # an upstream master draws that many holes
+            if excused and u == 0x40:
+                continue  # @: its own pass (at_open) keeps the bowl open
             cs = list(p.contours)
             outer = max(cs, key=lambda c: abs(c.area)).clockwise
             holes = sorted((c for c in cs if c.clockwise != outer), key=lambda c: abs(c.area))
-            drop = [c for c in holes[:t[1] - ref[u][1]] if abs(c.area) < most]
+            drop = [c for c in holes[:t[1] - ref[u][1]] if abs(c.area) < (POCKET if excused else most)]
+            if excused and len(drop) != t[1] - ref[u][1]:
+                continue
             if len(drop) != t[1] - ref[u][1]:
                 # a real counter shut by a hairline weld (Serif Mono Bold ᾨ: the slab feet of Ω, 2 to 4
                 # units apart in the cell, meet): the weld is what an opening removes; cutting that one
@@ -461,15 +723,48 @@ def unbubble(gs, most=6000.0):
                 if not any(c is d for d in drop):
                     c.draw(q.getPen())
             if topology.of_path(q) == (t[0], ref[u][1]):
-                new[name] = q
+                new[name] = snap(q, g.path)  # (clean() hands over skia's outline: off the grid)
         except PathOpsError:
             continue
+    # white under 2 TIGHT in letters, figures, marks and punctuation (the audit's slit): filled or opened (unslit).
+    # Not @: its own pass (at_open, at_redraw) draws it to the owner's measures
+    for name, g in gs.items():
+        u = g.unicodes[0] if g.unicodes else None
+        if u is None or u == 0x40 or any(a <= u <= b for a, b in topology.EXEMPT) or unicodedata.category(chr(u))[0] not in "LNMP":
+            continue
+        p = new.get(name, g.path)
+        if is_empty(p):
+            continue
+        q = unslit(p)
+        if q is not None:
+            q = snap(q, g.path)
+            if on_grid(q) or not on_grid(g.path):  # (rounding would undo it: snap handed back skia's outline)
+                new[name] = q
     return gs.mapped(lambda g: g.with_(path=new[g.name]) if g.name in new else g)
 
 
 TIGHT = 4.0              # white narrower than 2 * TIGHT inside one piece is a closed gap: it fills at text sizes
 TIGHT_FLOOR = 150.0      # units^2 of such white a piece may keep: the tip of every acute join has some (Regular M: 110)
 LIGHTER = (2, 4, 6)      # stroke weight a mark drawn here may give up per side (settle), at most 0.11 of the stem
+
+
+def uncross(gs, most=100.0):
+    """Last of all: an outline that crosses itself (its own area is not the area it fills) is drawn once. The curve refit
+    left a loop in ѫ (Serif Mono Bold Italic: 2,698 units^2 counted twice), ␕ and `***` cv16 (Slab SemiBold): the same
+    shape, but the compile had to clean it, and the font was no longer its master."""
+    def once(g):
+        if is_empty(g.path):
+            return g
+        try:
+            q = clean(g.path)
+            if abs(abs(q.area) - abs(g.path.area)) <= most:
+                return g
+            q = snap(q, g.path)
+            whole = abs(abs(q.area) - abs(clean(g.path).area)) <= most and abs(abs(clean(q).area) - abs(q.area)) <= most
+            return g.with_(path=q) if whole and topology.of_path(q) == topology.of_path(g.path) else g
+        except PathOpsError:
+            return g
+    return gs.mapped(once)
 
 
 def tight(p, r=TIGHT, floor=TIGHT_FLOOR):
@@ -489,6 +784,191 @@ def tight(p, r=TIGHT, floor=TIGHT_FLOOR):
             return a
         best = a if best is None else min(best, a)
     return best
+
+
+def _narrow_white(q, c, r, grow):
+    """Area of the white a closing c of q fills, more than `grow` from the ink, or None where skia's answer cannot
+    be right. Pieces under a unit wide everywhere are left out (the closing's round trip leaves such slivers along
+    curved edges); a piece a thinning by r + 0.75 does not empty is wider than 2 r, which no closing by r fills."""
+    white = difference(c, embolden(q, grow)) if grow else difference(c, q)
+    a = 0.0
+    for z in components(white):
+        s = abs(z.area)
+        if s < 2.0:
+            continue
+        if s >= math.pi * (r + 0.75) ** 2 and not is_empty(thin(z, r + 0.75)):
+            return None
+        if not is_empty(thin(z, 0.35)):  # (white under 0.7 everywhere is no slit: the closing's round trip)
+            a += s
+    return a
+
+
+def narrow(p, r=TIGHT, floor=TIGHT_FLOOR):
+    """The audit's slit (scripts/inspect_glyphs.py): area of the white in p narrower than 2 r, or None. As `tight`,
+    but a reading skia cannot have got right does not count: white wider than 2 r (Sans Light Ԫ read 17,600 units^2 of
+    slit, Dyslexic Mono Medium Б 11,200, where there is none), or more white than the closing added to the ink
+    (Serif Dyslexic Mono Italic Щ: a sliver all round the outline). Read against the ink grown by 0.3 and, where
+    skia fails that way, against the ink itself (Dyslexic Mono Bold Italic Ĳ); up to six offsets, until two readings
+    stand; the smaller counts (Dyslexic Bold н: 826 at one offset, 0 at the others). Not used by the build: unslit,
+    settle and the mono fit keep `tight`."""
+    got = []
+    for k, (dx, dy) in ((1.0, (0.0, 0.0)), (1.05, (0.013, 0.007)), (1.0, (0.3, 0.1)), (1.03, (-0.2, 0.25)), (1.0, (0.7, 0.4)),
+                        (1.05, (0.5, -0.3))):
+        if len(got) == 2:
+            break
+        try:
+            q = translate(p, dx, dy) if dx else p
+            c = thin(embolden(q, r * k), r * k)
+            ink = abs(clean(q).area)
+            # the closing can come back a little smaller than the ink (its round trip rounds corners off); the white
+            # it adds is at most that, plus what the round trip may be off by
+            most = max(abs(c.area) - ink, 0.0) + 0.0005 * ink + 5.0
+            for grow in (0.3, 0.0):
+                a = _narrow_white(q, c, r * k, grow)
+                if a is not None and a <= most:
+                    break
+            else:
+                continue
+        except PathOpsError:
+            continue
+        if a < floor:
+            return a
+        got.append(a)
+    return min(got) if got else None
+
+
+SLOT_LONG = 40.0  # units: narrow white this long is a slot the weight shut between two strokes (opened); shorter, a crack (filled)
+
+
+def _hole_areas(p):
+    """Areas of p's holes, smallest first, or None if skia cannot say."""
+    q = Path()
+    q.addPath(p)
+    try:
+        q.simplify(fix_winding=True)
+    except PathOpsError:
+        return None
+    cs = [c for c in q.contours if abs(c.area) >= topology.DUST]
+    if not cs:
+        return []
+    outer = max(cs, key=lambda c: abs(c.area)).clockwise
+    return sorted(abs(c.area) for c in cs if c.clockwise != outer)
+
+
+def _length(c):
+    """Half the outline length of a contour: the length of a narrow strip."""
+    tot, cur, start = 0.0, None, None
+    for op, pts in _cubic(c):
+        if op == "moveTo":
+            cur = start = pts[0]
+        elif op == "closePath":
+            tot += math.dist(cur, start) if cur and start else 0.0
+        else:
+            for pt in pts:
+                tot += math.dist(cur, pt)
+                cur = pt
+    return tot / 2
+
+
+def _slits(q, r, least):
+    """The pieces of white in q narrower than 2 r (what a closing by r fills), each `least` units^2 or more:
+    the white `tight` measures, less what lies within 0.3 of the ink (the closing's round trip leaves
+    hairline slivers along curved edges, which are no white). White a closing fills is narrower than 2 r
+    everywhere: what a thinning by a hair more leaves is skia's rubbish (it once returned all of a C, and
+    all of Dyslexic Mono Bold Ѩ). Measured twice, the second time a hair off; the one finding more counts;
+    two more readings stand in where skia failed both (Dyslexic Mono SemiBold Ԕ)."""
+    best = []
+    for k, (dx, dy) in ((1.0, (0.0, 0.0)), (1.05, (0.013, 0.007)), (1.0, (0.3, 0.1)), (1.03, (-0.2, 0.25))):
+        if best and k == 1.0 and dx == 0.3:
+            break
+        try:
+            qq = translate(q, dx, dy) if dx else q
+            fill = difference(thin(embolden(qq, r * k), r * k), embolden(qq, 0.3))
+            fill = translate(fill, -dx, -dy) if dx else fill
+            parts = [c for c in components(fill) if abs(c.area) >= least and is_empty(thin(c, r * k + 0.75))]
+        except PathOpsError:
+            continue
+        if sum(abs(c.area) for c in parts) > sum(abs(c.area) for c in best):
+            best = parts
+    return best
+
+
+def unslit(p, r=TIGHT * 1.05, floor=TIGHT_FLOOR, least=12.0, most=0.02):
+    """See _unslit. skia fails now and then: once more a hair off (Serif Mono Medium Ѹ)."""
+    for dx, dy in ((0.0, 0.0), (0.013, 0.007)):
+        try:
+            q = _unslit(translate(p, dx, dy) if dx else p, r, floor, least, most)
+        except PathOpsError:
+            continue
+        return translate(q, -dx, -dy) if dx and q is not None else q
+    return None
+
+
+def _unslit(p, r, floor, least, most):
+    """p with its white narrower than 2 r dealt with, when it has more than `floor` of it (the audit's
+    slit: at text sizes such white fills, in the outline it is a crack); else None. A short piece of such
+    white (under SLOT_LONG: a bite a boolean left, a pinched join, the tip of a deep join), or a shallow dip
+    along an edge (ink on one side only: the wavy top of the Light Italic ⅝ bar), is filled. A long one walled
+    by ink on both sides is a slot the weight shut between two strokes (the feet of a heavy Ω, the legs of
+    Bold Ѧ, the tail and bowl of Dyslexic Mono Bold g: open at the lighter weights): it is widened by r to
+    each side, along its length only. Either way only where pieces and holes stay; else the other way.
+    Nothing else moves: no stroke is reweighted outside the slit, and at most `most` of the ink goes."""
+    s = tight(p, floor=floor)
+    if s is None or s <= floor:
+        return None
+    q = clean(p)
+    t0 = topology.of_path(q)
+    h0 = _hole_areas(q)
+    out = q
+
+    def fill(o, c):
+        got = clean(union(o, embolden(c, 0.5)))
+        h = _hole_areas(got)
+        if h is None or len(h) != len(h0) or any(b < 0.85 * a for a, b in zip(h0, h)):
+            return None  # white of a counter: filling it fills the counter (Serif Dyslexic Mono Medium Italic Ѧ)
+        return got
+
+    def hairs(o):  # ink thinner than 8 units (what dehair, which ran before, would have opened)
+        return abs(o.area) - abs(clean(embolden(thin(o, 4.0), 4.0)).area)
+
+    def cut(o, c):
+        centre, u, half, thick = _axis(c)
+        for w in (r + 0.5, r, 0.75 * r):  # sideways only: past its ends the cut could break through a thin bar
+            # (the half unit over r keeps the slot over 2 r once the points are rounded to the grid)
+            got = clean(difference(o, intersect(embolden(c, w), _band(centre, u, half, 2 * (thick + w)))))
+            # and it must not leave a hairline between the slot and the outside (a thin stroke)
+            if topology.of_path(got) == t0 and hairs(got) <= hairs(o) + 0.002 * abs(o.area):
+                return got
+        return None
+
+    parts = _slits(q, r, least)
+    closed = q
+    for c in parts:  # q with all its slits filled: what is open white along a slit (one at a time: skia fails
+        try:         # on the union of all in Serif Mono Medium Ѹ)
+            closed = clean(union(closed, embolden(c, 0.5)))
+        except PathOpsError:
+            continue
+    for c in sorted(parts, key=lambda c: -abs(c.area)):
+        try:
+            n = _length(c)
+            # wide white along it: a shallow dip along an edge has the open white on its whole length (about
+            # 0.9 to 1.5 here), a slot walled by ink both sides only at its mouth (0 to 0.3)
+            wide = abs(difference(embolden(c, r), embolden(closed, 0.5)).area) / (r * max(n, 1.0))
+            for how in ((cut, fill) if n >= SLOT_LONG and wide < 0.6 else (fill, cut)):
+                got = how(out, c)
+                if got is not None and topology.of_path(got) == t0:
+                    out = got
+                    break
+        except PathOpsError:
+            continue  # this piece stays as it is
+    if out is q or abs(out.area) < (1 - most) * abs(q.area):
+        return None
+    t = tight(out, floor=floor)
+    if t is not None and t < s:
+        return out
+    # tight read skia's rubbish both times, white wider than a closing fills (Serif Dyslexic Bold Ѧ: 7,167 before
+    # and 7,473 after its two slots were opened): then the narrow white itself must have shrunk
+    return out if sum(abs(c.area) for c in _slits(out, r, least)) < sum(abs(c.area) for c in parts) else None
 
 
 def lighter(c, d, sharp=False):
@@ -864,6 +1344,17 @@ def name_reference():
     return {n: t for n, t in ((n, topology.of_path(g.path)) for n, g in glyphs.fira(400.0).items() if not is_empty(g.path)) if t}
 
 
+@lru_cache(maxsize=None)
+def neue_name_reference():
+    """glyph name -> (pieces, holes) of Comic Neue Regular's own glyphs without a code point that Fira has
+    no glyph of that name for (the .case marks, .tf figures): `uni030B.case`, the double acute over
+    capitals, had its two strokes welded at Bold Italic and nothing said it should be two."""
+    named = name_reference()
+    N = glyphs.neue("Regular", False)
+    return {n: t for n, t in ((n, topology.of_path(g.path)) for n, g in N.items()
+                              if not g.unicodes and n not in named and not is_empty(g.path)) if t}
+
+
 def wanted(gs, by, u, pieces):
     """Pieces character u should have here, or None when the upstream drawing can't say."""
     ref = topology.reference()
@@ -882,6 +1373,35 @@ def wanted(gs, by, u, pieces):
     return ref[u][0]
 
 
+def _apart(p, bar=False):
+    """p with its near pieces stepped apart (nudge, up to six times: stepping away from one neighbour can near the
+    next, a fraction bar), or None when nothing was near. bar: a fraction (_step)."""
+    q = None
+    for _ in range(6):
+        try:
+            r = nudge(p, bar=bar)
+        except PathOpsError:
+            r = None
+        if r is None:
+            break
+        q = p = r
+    return q
+
+
+def _near_pairs(p):
+    """How many pairs of p's pieces stand nearer than 2 NEAR (what nudge steps apart)."""
+    parts = [c for c in components(p) if abs(c.area) >= topology.DUST]
+    return len(_welds(parts, [bounds(c) for c in parts], NEAR))
+
+
+def _settled(q):
+    """share's result with pieces that already stood nearer than 2 NEAR stepped apart, as split's pieces were
+    (share leaves every piece where it stands: Medium `***` cv16 kept two asterisks 0.6 apart). Only where the
+    steps leave fewer such pairs: on Bold Italic `<*` the step went along the chevron's arm, 4.4 apart to 0.6."""
+    r = _apart(q)
+    return r if r is not None and _near_pairs(r) < _near_pairs(q) else q
+
+
 def unweld(gs):
     by, cache = gs.by_unicode(), {}
 
@@ -893,40 +1413,76 @@ def unweld(gs):
 
     LEFT.clear()
     new = {}
-    named = name_reference()
+    named = {**neue_name_reference(), **name_reference()}
+    pictures = picture_letters()
     for name, g in gs.items():
         if name in named and not is_empty(g.path) and not g.unicodes:
-            # no code point reference: Fira's glyph of the same name says how many pieces it has. Only a
-            # weld is undone, and never in a piece of a sequence (.seq, .spacer): those join their
-            # neighbours at the cell edge, and their parts stay where they are.
-            have, want = pieces(name), named[name][0]
+            # no code point reference: Fira's glyph of the same name says how many pieces it has (Comic
+            # Neue's, for its own alternates; topology.DESIGN where ours differs on purpose). A weld is undone,
+            # never in a piece of a sequence (.seq, .spacer): those join their neighbours at the cell edge, and
+            # their parts stay where they are. Pieces are joined only where topology.DESIGN says so.
+            have, want = pieces(name), topology.DESIGN.get(name, named[name][0])
             if have and have < want and ".seq" not in name and ".spacer" not in name and g.origin != "mark":
+                if want == _chars(g) and (want == 2 or len(set(name.split(".")[0].split("_"))) == 1):
+                    # one piece a character, two of them or one repeated (`*>`, `***`): the seam is cut where they
+                    # meet and nothing moves (split would step a character away); where no thinning parts them
+                    # (Slab `*>`) the characters' columns are the cores. Not `<|>` `<~>`: their middle character
+                    # crosses its neighbours, and a seam through a crossing cuts the letters up (Slab Medium `<|>`)
+                    q = share(g.path, want, holes=named[name][1])
+                    if q is None:
+                        q = share(g.path, want, holes=named[name][1], seeds=_side_by_side(clean(g.path), want))
+                    if q is not None:
+                        q = _settled(q)
+                else:
+                    q = split(g.path, want)
+                if q is None:
+                    LEFT[name] = (have, want)
+                else:
+                    new[name] = snap(q, g.path)
+            elif have and have > want and name in topology.DESIGN:
+                q = join(g.path, want)
+                if q is None:
+                    LEFT[name] = (have, want)
+                else:
+                    new[name] = snap(q, g.path)
+            continue
+        if name in pictures and not is_empty(g.path):
+            # a control picture: the code point reference leaves them out (topology.EXEMPT); one piece a letter
+            have, want = pieces(name), pictures[name]
+            if have and have < want:
                 q = split(g.path, want)
+                if q is None:
+                    q = share(g.path, want)  # each piece one letter
+                if q is None:
+                    q = share(g.path, want, seeds=_side_by_side(clean(g.path), want))  # thin strokes: the letters' columns
                 if q is None:
                     LEFT[name] = (have, want)
                 else:
                     new[name] = snap(q, g.path)
             continue
         for u in g.unicodes:
+            if u in topology.DESIGN:
+                have, want = pieces(name), topology.DESIGN[u]
+                if have and have != want:
+                    q = join(g.path, want) if have > want else (split(g.path, want) or share(g.path, want))
+                    if q is None:
+                        LEFT[name] = (have, want)
+                    else:
+                        new[name] = snap(q, g.path)
+                break
             want, have = wanted(gs, by, u, pieces), pieces(name)
             if not want or not have:
                 continue
             if have >= want:
-                q, path = None, g.path
-                for _ in range(6):  # stepping away from one neighbour can near the next (a fraction bar)
-                    try:
-                        r = nudge(path)
-                    except PathOpsError:
-                        r = None
-                    if r is None:
-                        break
-                    q = path = r
+                q = _apart(g.path, unicodedata.category(chr(u)) == "No")
                 if q is not None:
                     new[name] = snap(q, g.path)
                 break
-            if topology.of_path(g.path) in topology.also_ok().get(u, ()):
+            if topology.of_path(g.path) in topology.drawn_by_source().get(u, ()):
                 continue  # an upstream master draws it joined
             q = split(g.path, want)
+            if q is None and want == _chars(g):
+                q = share(g.path, want)  # a broad weld: each wanted piece is one character
             if q is None:
                 LEFT[name] = (have, want)
             else:

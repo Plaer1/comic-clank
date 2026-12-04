@@ -45,6 +45,7 @@ class GlyphSet(dict):
     def copy_meta(self, other):
         self.order, self.kerning, self.groups, self.fea = list(other.order), dict(other.kerning), dict(other.groups), other.fea
         self.neue_names = dict(getattr(other, "neue_names", {}))  # Neue name -> merged name
+        self.upright = set(getattr(other, "upright", ()))  # Fira glyphs italicize kept upright (read by compose)
         return self
 
     def by_unicode(self):

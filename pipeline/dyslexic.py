@@ -18,7 +18,8 @@ The design, per letter, in unslanted space (italics: deslant, apply, reslant):
   - Mirror letters unlike by length: b f h k l long ascenders, d t short; g j p y long
     descenders, q short. Lengths are fitted to the shared line metrics.
   - Dots of i j . : ; ? ! are one squat wedge (after OpenDyslexic's, with round marker
-    corners); the comma and the foot of ; are a slanted bar. Dotted, narrow zero.
+    corners; į and the i alternates composed with the dot accent take i's, `_wedge_dotted`);
+    the comma and the foot of ; are a slanted bar. Dotted, narrow zero.
   - Capitals and figures taller and a little heavier; E F narrower with lower bars, H's
     crossbar low. Quote marks and . , : ; ? ! bigger. Everything C.DYS_SIZE bigger,
     lowercase wider, wide letter and word spacing.
@@ -48,7 +49,7 @@ from pathops import LineCap, LineJoin, PathOpsError
 
 from . import comicify, compose, config as C, dynamics, sans, topology, unweld
 from .geom import (Path, bounds, clean, difference, embolden, intersect, is_empty, rect, remap,
-                   scale, translate, union)
+                   scale, thin, translate, union)
 from .glyphs import GlyphSet
 from .sans import counters
 
@@ -69,6 +70,11 @@ ASC_LINE = 230                   # ... up to this far above the x-height; accent
 DESC = 1.13                      # long descenders: stretch below DESC_FROM (as long as C.DESCENT allows)
 DESC_SHORT = 0.82                # q: shorter than drawn, so long and short still differ clearly
 DESC_FROM = -20
+EASE = (30, 200)                 # units under the baseline where the foot's growth starts to ease to the descender's, and over how many
+EASE_HOOK = 110                  # ... over how many in g from Medium up, where the full growth shut the hook on the bowl
+HOOKED = set("çÇşŞ¸ҫҪҙҘąĄęĘ˛")  # letters with a cedilla (ţ ķ ļ ņ ŗ ģ have a comma) or an ogonek of their own (į ų are composed)
+SEAM = 7.0                       # fillet where a hook hangs from its foot
+HOOK = 0.26                      # g: share of the weight ratio over Regular's its descender gets longer by
 ASC_LONG, DESC_LONG = set("bfhklþßﬁﬂ"), set("gjpyþ")
 LEAN = {"d": 4.5, "b": -2, "p": 4, "q": -3, "m": 3, "n": -2}   # degrees to the right
 PEAR = {"b": 0.2}
@@ -91,6 +97,7 @@ Q_L, Q_LIFT = 0.85, 0.55         # q's tail is longer: nothing sits right of it
 FLAG_W, FLAG_L, FLAG_DROP = 0.60, 0.62, 0.30
 DOT_W, DOT_H = 0.80, 1.7         # zero dot: width x stroke, height x dot width
 BASE_FLOOR = -30                 # lowest stem bottom for d/l/t toes (an attached cedilla hangs lower)
+RAISED = 40                      # a letter or figure starting this far over the baseline is raised (Fira's Љ: 10, x.multiply: 77)
 
 LGC = ((0x41, 0x2AF), (0x370, 0x52F), (0x1C80, 0x1C8F), (0x1D00, 0x1DBF), (0x1E00, 0x1FFF),
        (0x2C60, 0x2C7F), (0xA640, 0xA69F), (0xA720, 0xA7FF), (0xAB30, 0xAB6F), (0xFB00, 0xFB06))
@@ -99,8 +106,9 @@ LGC = ((0x41, 0x2AF), (0x370, 0x52F), (0x1C80, 0x1C8F), (0x1D00, 0x1DBF), (0x1E0
 LOOKALIKE = {"ԁ": "d", "ԛ": "q", "р": "p", "у": "y", "һ": "h", "ԝ": "w",
              "đ": "d", "ł": "l", "ƚ": "l"}
 CELL_PARTS = (".liga", ".seq", ".spacer")
-DUST, POCKET = 60, 1500          # units^2: specks and pinholes dropped; largest pocket filled under a letter
+DUST, POCKET = 60, 1600          # units^2: specks and pinholes dropped; largest pocket filled under a letter (Italic ç ş: 1518)
 BELOW = set("\u0326\u0327\u0328\u0345")  # marks below that may touch their letter
+MARK_ST = (TOP0 + FOOT0) / 2     # spacing ¸ ˛: flared as at Regular (Bold's stroke left ¸ unflared, lighter than SemiBold's)
 GROWTHS = (1.0, 0.7, 0.45)       # share of the wedge growth tried when the full one welds a dense letter (Ж Ш ю)
 FALLBACKS = Counter()            # "no cues" / "growth 0.7" / "plain" -> glyphs that fell back
 FELL = {}                        # glyph name -> what it fell back to (last run)
@@ -144,6 +152,7 @@ class _W:
     def __init__(self, weight):
         self.top, self.foot = C.DYS_STEMS[weight]
         self.src = C.DYS_SRC[weight]
+        self.mono = False                             # bound for the mono cell
         self.r = self.top / TOP0                      # weight ratio to Regular
         self.st = (self.top + self.foot) / 2          # stroke the cues are sized from
         self.heavy = CAP_HEAVY * self.r
@@ -191,6 +200,7 @@ def _holes(p):
 
 
 PINHOLE = 400.0  # units^2: a counter under this that was three times as large in the flat glyph has filled
+NO_COUNTER = 0.5  # fractions, superiors: least share of the same-weight flat glyph's counter (the 4 of ¼ ¾)
 
 
 def _hole_areas(p):
@@ -199,12 +209,18 @@ def _hole_areas(p):
     return sorted(abs(c.area) for c in cs if c.clockwise != out)
 
 
-def flare(q, W):
+ACCENT = (0.52, 255)  # x the tallest piece's height (accents: up to 0.5; the figures of ¾: 0.55), and units (ˇ ˆ, the bars of Ξ): a
+# lower piece of a letter is not flared, at any weight. By the weight's own stroke every accent was at Light, the left stroke
+# of Ő at Regular, and º was not at Bold
+
+
+def flare(q, W, stem=None):
     """dynamics.top_flare, guarded: skia now and then fills a counter in the union (Regular g).
-    A sideways flare never takes a fifth of the counters; retry on shifted bands, else no flare."""
+    A sideways flare never takes a fifth of the counters; retry on shifted bands, else no flare.
+    stem: the stroke top_flare measures "too short to flare" by (default this weight's)."""
     for xh in (XH, XH + 7, XH - 7):
         try:
-            r = keep(dynamics.top_flare(q, TOP_FLARE, xh, W.r, W.st), q)
+            r = keep(dynamics.top_flare(q, TOP_FLARE, xh, W.r, stem or W.st), q)
         except PathOpsError:
             continue
         if r is q or _holes(clean(r)) >= 0.8 * _holes(clean(q)):
@@ -303,7 +319,7 @@ class _Dense(BasePen):
         self.out.endPath()
 
 
-def _banded(p, xh, d_top, d_base, d_desc, n=40, m=12):
+def _banded(p, xh, d_top, d_base, d_desc, n=40, m=12, ease=EASE):
     """The wedge in thin level bands, each grown evenly and lifted by its own amount. Exact
     and sturdy, but it leaves small steps and many points: the fallback of `ballast`."""
     _, y0, _, y1 = bounds(p)
@@ -320,10 +336,10 @@ def _banded(p, xh, d_top, d_base, d_desc, n=40, m=12):
     bands = [(d_top, xh, FAR)]
     for i in range(n):
         d = d_top + (d_base - d_top) * ((i + 1) / n) ** POWER
-        bands.append((d, xh * (1 - (i + 1) / n) - (30 if i == n - 1 else 0), xh * (1 - i / n)))
-    for i in range(m):  # under the baseline: ease to d_desc over 200 units
+        bands.append((d, xh * (1 - (i + 1) / n) - (ease[0] if i == n - 1 else 0), xh * (1 - i / n)))
+    for i in range(m):  # under the baseline: ease to d_desc over `ease` units
         d = d_base + (d_desc - d_base) * (i + 1) / m
-        bands.append((d, -30 - 200 / m * (i + 1) if i < m - 1 else -FAR, -30 - 200 / m * i))
+        bands.append((d, -ease[0] - ease[1] / m * (i + 1) if i < m - 1 else -FAR, -ease[0] - ease[1] / m * i))
     out = None
     for d, lo, hi in bands:
         q = piece(d, lo, hi)
@@ -335,7 +351,20 @@ def _banded(p, xh, d_top, d_base, d_desc, n=40, m=12):
 BANDED = Counter()  # glyph ballasts that needed the banded fallback (skia mis-joined the smooth one)
 
 
-def ballast(p, xh, d_top, d_base, d_desc):
+def _sure_union(a, b):
+    """union that loses nothing of a and b: skia drops a piece now and then, not from b a hair off."""
+    for dx, dy in ((0, 0), (0.013, 0.007), (-0.017, 0.011), (0.029, -0.023), (0.051, 0.037)):
+        t = translate(b, dx, dy) if dx else b
+        try:
+            u = union(a, t)
+            if area(difference(a, u)) < 5 and area(difference(t, u)) < 5:
+                return u
+        except PathOpsError:
+            pass
+    return union(a, b)
+
+
+def ballast(p, xh, d_top, d_base, d_desc, ease=EASE):
     """Weight that pools at the baseline as one smooth wedge: every edge grows by d_top at
     the x-height and d_base at the baseline, rising as depth ** POWER, easing to d_desc down
     the descender. The growth is lifted by its own amount, so the ink still stands on the
@@ -355,23 +384,36 @@ def ballast(p, xh, d_top, d_base, d_desc):
             return 0.0
         if y >= 0:
             return a * (1 - y / xh) ** POWER
-        if y >= -30:
+        if y >= -ease[0]:
             return a
-        return a + (b - a) * min(1.0, (-30 - y) / 200)
+        return a + (b - a) * min(1.0, (-ease[0] - y) / ease[1])
 
     low = intersect(base, rect(-FAR, -FAR, FAR, xh))  # above the x-height nothing grows: no copies there
     if is_empty(low):
         return base
     dense = Path()
     low.draw(_Dense(dense.getPen()))
-    # what the copies can reach: each level slab of the base, grown by its largest extra and lifted
-    slabs = [(-FAR, 0.0, a)] + [(xh * k / 6, xh * (k + 1) / 6, extra(xh * k / 6)) for k in range(6)]
-    reach = base
-    for lo, hi, e in slabs:
-        part = intersect(base, rect(-FAR, lo - 1, FAR, hi + 1))
-        if not is_empty(part):
-            reach = union(reach, translate(embolden(part, e + 1.5), 0, e))
-    for phase in (0.31, 0.11, 0.43):
+    reaches = {}
+
+    def within(out):
+        """out stays within what the copies can reach: each level slab of the base, grown by its largest extra and lifted.
+        skia loses a slab, or a wedge of its growth, now and then (Regular O U a d, Bold O G were given the banded steps for
+        it): the unions are checked, and what still sticks out is measured against copies of the slab, not its growth."""
+        for copies in (False, True):
+            if copies not in reaches:
+                r = base
+                for lo, hi, e in [(-FAR, 0.0, a)] + [(xh * k / 6, xh * (k + 1) / 6, extra(xh * k / 6)) for k in range(6)]:
+                    part = intersect(base, rect(-FAR, lo - 1, FAR, hi + 1))
+                    if not is_empty(part):
+                        r = _sure_union(r, translate(embolden(part, e + 1.5), 0, e))
+                        for t in range(16 if copies else 0):
+                            r = _sure_union(r, translate(part, (e + 2) * math.cos(t * math.pi / 8), e + (e + 2) * math.sin(t * math.pi / 8)))
+                reaches[copies] = r
+            if area(difference(out, reaches[copies])) < 40:
+                return True
+        return False
+
+    for join, phase in ((j, f) for j in (union, _sure_union) for f in (0.31, 0.11, 0.43)):
         try:
             out = base
             for i in range(DIRS):
@@ -384,30 +426,33 @@ def ballast(p, xh, d_top, d_base, d_desc):
                     for _ in range(3):  # the growth at the height the lifted copy lands on: e = extra(y + e)
                         e = extra(y + e)
                     return x + e * c, y + e * (1 + sn)
-                out = union(out, remap(dense, warp))
-            if area(difference(out, reach)) < 40 and area(difference(base, out)) < 40 \
-                    and topology.of_path(out)[1] <= topology.of_path(base)[1]:
+                out = join(out, remap(dense, warp))
+            if area(difference(base, out)) >= 40:
+                continue
+            if topology.of_path(out)[1] > topology.of_path(base)[1]:
+                break  # a pocket closed: the other phases close it too
+            if within(out):
                 return out
         except (PathOpsError, TypeError):
             pass
     BANDED["ballast"] += 1
-    return _banded(p, xh, d_top, d_base, d_desc)
+    return _banded(p, xh, d_top, d_base, d_desc, ease=ease)
 
 
 MOAT = 0.22  # x stem: white the weight leaves between two pieces of one glyph
 
 
-def ballast_apart(p, xh, d_top, d_base, d_desc, gap):
+def ballast_apart(p, xh, d_top, d_base, d_desc, gap, ease=EASE):
     """ballast, piece by piece: the largest piece grows freely, the growth of every other piece
     stops `gap` short of the rest (grown or not yet). Grown together, a comma or iota fused into the foot above it, the dots
     of a dieresis into a bar, the dots of ÷ into its bar. One-piece glyphs and crowds: plain."""
     parts = sorted(sans.components(p), key=lambda c: -area(c))
     if not 2 <= len(parts) <= 8:
-        return ballast(p, xh, d_top, d_base, d_desc)
+        return ballast(p, xh, d_top, d_base, d_desc, ease)
     try:
         done = []
         for i, part in enumerate(parts):
-            g = ballast(part, xh, d_top, d_base, d_desc)
+            g = ballast(part, xh, d_top, d_base, d_desc, ease)
             if i == 0:  # the letter itself always gets its full weight: the marks give way
                 done.append(g)
                 continue
@@ -421,16 +466,81 @@ def ballast_apart(p, xh, d_top, d_base, d_desc, gap):
         for g in done:
             out.addPath(g)
         out = clean(out)
-        return out if topology.of_path(out) == topology.of_path(p) else ballast(p, xh, d_top, d_base, d_desc)
+        return out if topology.of_path(out) == topology.of_path(p) else ballast(p, xh, d_top, d_base, d_desc, ease)
     except PathOpsError:
-        return ballast(p, xh, d_top, d_base, d_desc)
+        return ballast(p, xh, d_top, d_base, d_desc, ease)
 
 
-def flat_foot(q, cut):
+def twins_apart(p, grow, gap, alike=True):
+    """p with its like pieces (the two strokes of „ " ˝, the chevrons of « », the dots of … ¨), standing side by
+    side, moved apart until they can all grow in full, `gap` of white between them. ballast_apart has the first
+    grow and the others give way: from Medium „ was one quote and a bitten one (0.63 of the other at Bold)."""
+    parts = sans.components(p)
+    areas = [area(c) for c in parts]
+    if not 2 <= len(parts) <= 4 or alike and min(areas) < 0.97 * max(areas):
+        return p
+    parts.sort(key=lambda c: bounds(c)[0])
+    box = [bounds(c) for c in parts]
+    if any(min(a[3], b[3]) - max(a[1], b[1]) < 0.6 * min(a[3] - a[1], b[3] - b[1]) for a, b in zip(box, box[1:])):
+        return p  # one over the other: the dots of :, the bars of =
+    try:
+        grown = [grow(c) for c in parts]
+        if all(map(unweld.blob, grown)):  # the white unweld leaves between dots, here: the advance is counted on it (Regular „)
+            gap = max(gap, unweld.DOT_GAP * min(bounds(c)[2] - bounds(c)[0] for c in grown))
+        fat = [embolden(c, gap / 2) for c in grown]
+        need = []
+        for a, b in zip(fat, fat[1:]):
+            d = 0
+            while d < 240 and not is_empty(intersect(a, translate(b, d))):
+                d += 4
+            need.append(d)
+    except PathOpsError:
+        return p
+    if not any(need):
+        return p
+    out, x = Path(), -sum(need) / 2
+    for c, d in zip(parts, need + [0]):
+        out.addPath(translate(c, x))
+        x += d
+    return out
+
+
+TWIN_MARKS = {"\u0308", "\u030B"}  # dieresis, double acute
+
+
+def marks_apart(p, grow, gap):
+    """Letter p with the two marks over it (Ä Ő) moved apart as twins_apart moves the dots of ¨. ballast_apart grows the one in
+    full and cuts the other back to keep the moat: from Medium up the right dot of Ä Ë Ï Ö Ü Ÿ had a bite out of it."""
+    parts = sorted(sans.components(p), key=area)
+    marks, rest = Path(), Path()
+    for c in parts:
+        (marks if c is not parts[-1] and bounds(c)[1] > bounds(parts[-1])[3] - 60 else rest).addPath(c)
+    if len(sans.components(marks)) != 2:
+        return p
+    rest.addPath(twins_apart(marks, grow, gap))
+    return rest
+
+
+def hooked(p, grow, d, letter):
+    """p, a letter with a cedilla or ogonek (or one standing alone): grow(the letter), and the hook grown as the tops are, d
+    all round. With the foot's growth the cedilla was a blob from Regular up, the ogonek one from SemiBold."""
+    if not letter:
+        return translate(embolden(p, d), 0, d)
+    width = lambda y: sum(b - a for a, b in _hruns(p, y))  # noqa: E731
+    neck = next((y for y in range(8, -44, -2) if width(y) <= 1.4 * width(-45)), -12)  # the foot ends, the hook begins
+    low = translate(embolden(intersect(p, rect(-FAR, -FAR, FAR, neck + 2)), d), 0, d)
+    q = union(grow(intersect(p, rect(-FAR, neck, FAR, FAR))), low)
+    seam = intersect(q, rect(-FAR, neck - 30, FAR, neck + 40))  # the copies ballast makes of the cut edge leave small teeth
+    r = union(q, thin(embolden(seam, SEAM), SEAM))
+    return r if 0 <= area(r) - area(q) < 300 else q  # more or less is skia's (Ş Bold: a wedge of 941 units^2)
+
+
+def flat_foot(q, cut, raised=False):
     """Slice the round bottom off and stand the letter on the cut, so heavy bottoms read as
-    weight resting on the line, not as round bulbs."""
+    weight resting on the line, not as round bulbs. A raised glyph (ª º ¹ ² ³ ⁴ ˆ ˇ, the x
+    between figures) has no line to stand on: its bottom stays where it was."""
     y = bounds(q)[1] + cut
-    return translate(intersect(q, rect(-FAR, y, FAR, FAR)), 0, -y)
+    return translate(intersect(q, rect(-FAR, y, FAR, FAR)), 0, -(cut if raised else y))
 
 
 def _hruns(p, y, h=1.0):
@@ -661,9 +771,15 @@ def _design(g, ch, W, cues=True, k=1.0, even=False):
     lower, upper, digit = ch.islower(), ch.isupper(), unicodedata.category(ch) == "Nd"
     punct = ch if ch in BIG_PUNCT or ch in "\"'" else base_letter(ord(ch)) if base_letter(ord(ch)) in BIG_PUNCT else ""
     extra = W.heavy if upper or punct else 0.0
+    # a cedilla, ogonek or iota under it (NFKD: the spacing cedilla and ogonek too)
+    below = bool(set(unicodedata.normalize("NFKD", ch)) & BELOW)
     if unicodedata.category(ch) == "No":
         k *= 0.5  # fractions, superiors: small figures with thin strokes. The full wedge made a blob of the 3 in ¾
     dt, db, dd = W.growth(g.origin, extra, k)
+    ease, desc = EASE, DESC
+    if cue == "g" and W.r > 1:  # continuous in the weight: Regular's g is the approved one
+        t = min(1.0, (W.r - 1) / 0.15)
+        ease, dd, desc = (EASE[0], EASE[1] + (EASE_HOOK - EASE[1]) * t), dd + (dt - dd) * t, DESC + HOOK * (W.r - 1)
     xh, cap_k = W.heights(g.origin, dt - extra, extra if upper else 0.0)
     p = g.path
     if sans.lift_kind(g, p):
@@ -672,7 +788,7 @@ def _design(g, ch, W, cues=True, k=1.0, even=False):
             p = remap(p, lambda x, y: (x, y * XH / xh if y < 0 else y))
     if lower:
         p = extend(p, xh, ASC if cue in ASC_LONG or ch in ASC_LONG else 1.0,
-                   DESC if cue in DESC_LONG else DESC_SHORT if cue == "q" else 1.0)
+                   desc if cue in DESC_LONG else DESC_SHORT if cue == "q" else 1.0)
     ox0, _, ox1, _ = bounds(p)
     lsb, rsb = ox0, g.adv - ox1
     mid = (ox0 + ox1) / 2
@@ -683,7 +799,10 @@ def _design(g, ch, W, cues=True, k=1.0, even=False):
         p = remap(p, lambda x, y: (x, y * cap_k))
     if cue in BAR_LOW and upper:
         p = low_bar(p, BAR_LOW[cue], C.CAP * cap_k)
+    tab = 0.0  # width a tabular figure gives up to its cue: it keeps the advance of the other .tf figures
     if cue in WIDE and (cue != "0" or g.name.startswith("zero")):
+        if g.name.endswith(".tf"):
+            tab = (bounds(p)[2] - bounds(p)[0]) * (1 - WIDE[cue])
         p = widen(p, WIDE[cue], anchor)
     if cue in PEAR:
         p = pear(p, xh, PEAR[cue], ox0 + W.s0.get(g.origin, W.s0["neue"]))
@@ -696,19 +815,30 @@ def _design(g, ch, W, cues=True, k=1.0, even=False):
         else:
             p = remap(p, lambda x, y: (mid + (x - mid) * PUNCT_BIG, y * PUNCT_BIG))
     # weight
+    if not ch.isalnum():
+        h = XH if lower else C.CAP * 0.8 * CAP_TALL
+        p = twins_apart(p, lambda c: flare(ballast(c, h, dt, db, dd), W, MARK_ST if below else None), MOAT * W.st)
+    elif ch in "ыЫ" and not W.mono:  # two strokes side by side: the second gave way to the bowl's growth, a bite at Bold
+        p = twins_apart(p, lambda c: ballast(c, XH if lower else C.CAP * 0.8 * CAP_TALL, dt, db, dd), MOAT * W.st, False)
+    elif set(unicodedata.normalize("NFD", ch)) & TWIN_MARKS:
+        p = marks_apart(p, lambda c: ballast(c, XH if lower else C.CAP * 0.8 * CAP_TALL, dt, db, dd), MOAT * W.st)
     body = embolden(p, dt + (db - dt) * 0.5 ** POWER)  # spacing reference: the mid-height body
     if even:
         # last resort before the plain glyph: the same weight put on evenly, no wedge. A dense
         # letter whose wedge closes a pocket (Ĳ, ẞ, Ѭ) still gets the family's weight.
         q = body
+        if unicodedata.category(ch) == "No" and -60 < bounds(p)[1] <= RAISED:
+            q = translate(q, 0, -bounds(q)[1])  # a fraction stands on the line as its wedge form does (¾ Bold Italic: 66 under)
     else:
-        q = keep(ballast_apart(p, XH if lower else C.CAP * 0.8 * CAP_TALL, dt, db, dd, MOAT * W.st), p)
+        grow = lambda c: ballast_apart(c, XH if lower else C.CAP * 0.8 * CAP_TALL, dt, db, dd, MOAT * W.st, ease)  # noqa: E731
+        q = keep(hooked(p, grow, dt - extra, ch.isalnum()) if ch in HOOKED else grow(p), p)
         if ch.isalnum() and bounds(p)[1] > -60:
-            q = flat_foot(q, W.flat)
+            q = flat_foot(q, W.flat, bounds(p)[1] > RAISED)
         t = math.tan(math.radians(LEAN.get(cue, 0)))
         if TUCKS.get(cue, "t")[0] == "b":
             q = tuck(q, TUCKS[cue], XH, W.foot, W.top, lambda y: y * t)
-        q = flare(q, W)
+        tall = max(y1 - y0 for _, y0, _, y1 in map(bounds, dynamics.components(q)))
+        q = flare(q, W, max(ACCENT[0] * tall, ACCENT[1]) / 2.2 if ch.isalnum() else MARK_ST if below else None)
         if TUCKS.get(cue, "b")[0] == "t":
             q = tuck(q, TUCKS[cue], XH, W.foot, W.top, lambda y: y * t)
     # letter cues, drawn after the weight as round marker strokes
@@ -724,14 +854,14 @@ def _design(g, ch, W, cues=True, k=1.0, even=False):
     if (cues and ch in DOTTED) or punct in BIG_PUNCT:
         q = wedge_dots(q, ch if ch in DOTTED else punct, W.wedge, XH)
     post = bounds(q)
-    q = _tidy(q, bool(set(unicodedata.normalize("NFD", ch)) & BELOW))
+    q = _tidy(q, below)  # the spacing cedilla's hook: the weight closed a pocket at Regular and Medium
     if fira:
         return q, g.adv
     # spacing on the body: the flat glyph's sidebearings + track; half of a toe / spur overhang is given room
     bx0, _, bx1, _ = bounds(body)
     over_l, over_r = max(0.0, pre[0] - post[0]), max(0.0, post[2] - pre[2])
-    shift = lsb + C.DYS_TRACK - bx0 + TUCK * over_l
-    return translate(q, shift), lsb + (bx1 - bx0) + rsb + 2 * C.DYS_TRACK + TUCK * (over_l + over_r)
+    shift = lsb + C.DYS_TRACK - bx0 + TUCK * over_l + tab / 2  # (a narrowed zero.tf sits in the middle)
+    return translate(q, shift), lsb + (bx1 - bx0) + rsb + 2 * C.DYS_TRACK + TUCK * (over_l + over_r) + tab
 
 
 def _tidy(q, below):
@@ -784,13 +914,17 @@ def _one(g, src, ch, W, tan):
 
     def attempts(cues, k, even=False):
         q = adv = None
-        for drop in (0, 25, 50, 75, 100, 125):
+        for drop in (0, 10, 20, 30, 40, 50, 75, 100, 125):
             try:
                 if drop:
                     moved = Path()
                     for c in unweld.spread(ps, drop):
                         moved.addPath(c)
-                    q, adv = _design(src.with_(path=moved), ch, W, cues, k, even)
+                    apart = src.with_(path=moved)
+                    if not ch.isalnum() and g.origin != "fira":  # (Regular ™: the T moved left took the space beside it)
+                        (a0, _, a1, _), (b0, _, b1, _) = bounds(up), bounds(moved)
+                        apart = src.with_(path=translate(moved, a0 - b0), adv=src.adv + (b1 - b0) - (a1 - a0))
+                    q, adv = _design(apart, ch, W, cues, k, even)
                 else:
                     q, adv = _design(flat, ch, W, cues, k, even)
             except PathOpsError:
@@ -810,8 +944,19 @@ def _one(g, src, ch, W, tan):
 
     plans = ((True, 1.0, False), (False, 1.0, False)) + tuple((False, k, False) for k in GROWTHS[1:]) \
         + tuple((False, k, True) for k in GROWTHS + (0.25,))
+    # Fractions, superiors: each counter keeps NO_COUNTER of the same-weight flat glyph's and does shrink
+    # (a figure crowded by the others keeps its ungrown shape: Bold ¼'s 4 stayed lighter than SemiBold's)
+    same, lighter = (_hole_areas(g.path), _hole_areas(up)) if unicodedata.category(ch) == "No" else ([], [])
+
+    def open_enough(q):
+        hs = _hole_areas(q)
+        return not same or not len(hs) == len(same) == len(lighter) \
+            or all(NO_COUNTER * a <= h < 0.98 * b for h, a, b in zip(hs, same, lighter))
+
+    def bars_apart(q):  # € ¥: at Bold the full wedge made one bar of the two
+        return unicodedata.category(ch) != "Sc" or comicify.shut(up, q, False) < 4
     for (cues, k, even), (q, adv, strict) in ((a, b) for a in plans for b in attempts(*a)):
-        if q is not None and not is_empty(q) and _sound(q, up, ch, strict):
+        if q is not None and not is_empty(q) and _sound(q, up, ch, strict) and open_enough(q) and bars_apart(q):
             if not cues or k < 1 or even:
                 FELL[g.name] = f"even {k}" if even else "no cues" if k == 1 else f"growth {k}"
                 FALLBACKS[FELL[g.name]] += 1
@@ -846,11 +991,37 @@ def _dotted(i, dotless):
     return i.with_(path=out, adv=dotless.adv)
 
 
-def dyslexify(base_of, weight, italic):
+def _wedge_dotted(res, own, tan):
+    """i.loclTRK, the i alternates and į (with their alternates) are composed from a dotless i and
+    the dot accent, so their dot came out round: give them i's wedge dot (ogonek kept), set over
+    where the round dot was, at i's height."""
+    i = res.get("i")
+    if i is None or len(sans.components(i.path)) != 2:
+        return res
+    up = (lambda p: remap(p, lambda x, y: (x - y * tan, y))) if tan else (lambda p: p)
+    dot = max(sans.components(i.path), key=lambda c: bounds(c)[1])
+    db = bounds(up(dot))
+    for n, g in own.items():
+        if g.origin != "built" or _char(own, g) not in DOTTED or "dotaccent" not in [c for c, _, _ in g.components]:
+            continue
+        parts = sans.components(res[n].path)
+        old = max(parts, key=lambda c: bounds(c)[1])
+        ob = bounds(up(old))
+        if len(parts) < 2 or ob[1] < XH * SIZE:  # no dot over the x-height: leave it
+            continue
+        p = Path()
+        for c in parts:
+            p.addPath(translate(dot, (ob[0] + ob[2] - db[0] - db[2]) / 2) if c is old else c)
+        res[n] = res[n].with_(path=p)
+    return res
+
+
+def dyslexify(base_of, weight, italic, mono=False):
     if not callable(base_of):  # older callers pass a GlyphSet: the stage needs the flat bases
         from . import family
         base_of = lambda w: family._base(w, italic, False, flat=True)  # noqa: E731
     own, W = base_of(weight), _W(weight)
+    W.mono = mono
     lite = base_of(W.src)
     tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
     out = GlyphSet(own).copy_meta(own)
@@ -899,6 +1070,14 @@ def dyslexify(base_of, weight, italic):
             new = _one(g, lite[n], ch, W, tan)
             if new is not None:
                 res[n] = new.with_(origin="built")
+    res = _wedge_dotted(res, own, tan)
+    # one advance for the tabular figures: their advances come from bounds of curves, which left them up to 0.05 apart in
+    # the italics (SemiBold Italic 752.49 / 752.50), and rounding then split them 752 / 753 on the masters
+    tf = [n for n in (f"{d}.tf" for d in ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")) if n in res]
+    if tf:
+        a = max(res[n].adv for n in tf)
+        for n in tf:
+            res[n] = res[n].with_(adv=a)
     return res
 
 

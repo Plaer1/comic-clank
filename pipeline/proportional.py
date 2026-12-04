@@ -4,10 +4,12 @@ Contract:
   proportionalize(gs, family) -> GlyphSet   (new set; input untouched)
     Fira-derived glyphs get proportional spacing; mono-squeezed glyphs widened;
     ligatures sized to their proportional components. Cell glyphs (box drawing,
-    blocks, braille, powerline) keep 600.
+    blocks, braille, powerline, legacy computing, Fira progress cells) keep 600.
+    Tall-bracket and integral pieces are spaced per bracket (BRACKETS), so they still stack.
   add_homoglyph_kerning(gs) -> GlyphSet     (run AFTER features_for: Neue kern groups
     and pairs extended to the Greek/Cyrillic homoglyphs, which share Latin outlines)
-    It also adds clearance_kerning: positive pairs where two letters crowd (г + у).
+    It also adds clearance_kerning: positive pairs where two letters crowd (г + у), and sets
+    ĳ Ĳ from the finished letters (pair_letters).
 
 Rules (notes: .clanker/robonotes/comic-clank/s4-proportional.md):
   - Spacing: per side, sb = B + K * mean(min(depth(y), c)) over N scanlines of a band
@@ -19,9 +21,17 @@ Rules (notes: .clanker/robonotes/comic-clank/s4-proportional.md):
     target body width (multiple of H or n) with stem-preserving horizontal scaling.
   - Homoglyphs copy the Latin glyph (outline + advance).
   - Composites whose base is a respaced Fira glyph inherit the base's transform.
-  - Recomposed ("built") letters whose marks stick out of the base's body (Greek
-    breathings, ldot) get the base's sidebearing on that side; built symbols that
-    overflow their box are autospaced.
+  - Recomposed ("built") letters move and grow as this stage moved their base (Ὠ follows the
+    respaced Ω, ᾨ follows Ὠ); marks sticking out of the base's body (Greek breathings, ldot)
+    get the base's sidebearing on that side. The base's own offset inside the composite
+    (compose shifts it right for a mark overhanging on the left) is not a mark: it had been
+    counted as one on the right (Ἒ rsb 322). Built symbols still in Fira's 600 cell (control
+    pictures) or overflowing their box are autospaced.
+  - Bracket pieces (BRACKETS: ⎛⎜⎝ ⎞⎟⎠ ⎡⎢⎣ ⎤⎥⎦, both braces with ⎪, ⌠⎮⌡) stack on successive
+    lines: each is measured as a symbol (upright: S5 keeps them so), and its group takes one
+    shift and one advance, the least that gives every member its own sidebearings.
+  - No other Fira glyph keeps the cell: an outline that happens to reach both cell edges
+    (␥'s hatching, the Dyslexic Ю, the Slab Ф) is a letter or symbol like any other.
   - calt glyphs (S6 contract): adv = adv(source); X.spacer empty; a_b_c.liga artwork
     mapped piecewise-linearly from Fira's 600 cells onto the proportional cells
     (-(adv a + adv b) .. adv c); .seq pieces from [0, 600] to [0, adv]. Small pieces
@@ -31,15 +41,20 @@ Rules (notes: .clanker/robonotes/comic-clank/s4-proportional.md):
     ι is the Latin dotless i; accented forms of copied bases (Ќ ί ΐ) = Latin base + own
     marks; letter ligatures (www, ss10 fi fl) are the plain letters; Fira's oversize
     ligature dots shrink to the period's size. Every skia op runs guarded (see GUARD_FAILS).
+  - Whole font (2026-11-28): the calt forms i j l take after f F I T (i.salt_low ...) are the plain
+    letters. Fira's letter ligatures ĳ Ĳ are the plain letters side by side here, and the family's
+    finished letters (serifs, slabs), kerned as the pair, at the end (pair_letters, called by
+    add_homoglyph_kerning); their sides kern as their first and last letter.
 """
 import math
 import unicodedata as ud
 from collections import Counter
+from functools import lru_cache
 
 from fontTools.pens.basePen import BasePen
 from pathops import PathOpsError
 
-from . import comicify, compose, config as C, features, topology
+from . import comicify, compose, config as C, features, glyphs, topology
 from .geom import Path, bounds, clean, embolden, intersect, is_empty, rect, remap, thin, translate, union
 from .glyphs import GlyphSet
 from .sans import ink
@@ -62,10 +77,19 @@ HOMOGLYPHS = dict(zip(
     "АВЕКМНОРСТХаеорсухЅІЈѕіјҮΑΒΕΖΗΙΚΜΝΟΡΤΥΧοι",   # ι: Fira's is a 487-wide mono form with flags
     "ABEKMHOPCTXaeopcyxSIJsijYABEZHIKMNOPTYXoı"))
 H_RELATIVES = {"Hbar", "uni04A2", "uni04A4", "uni04C7", "uni04C9"}  # own-outline H shapes: Ħ Ң Ҥ Ӈ Ӊ
+# Letters pipeline/drawn adds are in no Comic Neue kern group: they kern as their base letter, its own
+# pairs included (Te -80 where the T/o groups say -95). Ƒ only as the left glyph of a pair: its hook
+# reaches under the letter before it.
+KERN_AS = dict(zip("‐‑ẽẼǹǸɵȮḿḾȯƟ", "--eEnNoOmMoO"))
+KERN1_AS = {"Ƒ": "F"}
 SPACES = {  # Fira's 600 spaces -> proportional (em fractions; figure/punctuation spaces by glyph)
     0x2000: 500, 0x2001: 1000, 0x2002: 500, 0x2003: 1000, 0x2004: 333, 0x2005: 250, 0x2006: 167,
     0x2009: 200, 0x200A: 100, 0x202F: 200, 0x205F: 222, 0x3000: 1000, 0x2007: "zero", 0x2008: "period",
 }
+# Pieces that stack into one tall bracket (U+239B-23AD, U+2320-2321, U+23AE if drawn). Both braces
+# share the extension ⎪, so they are one group.
+BRACKETS = ("⎛⎜⎝", "⎞⎟⎠", "⎡⎢⎣", "⎤⎥⎦", "⎧⎨⎩⎪⎫⎬⎭", "⌠⎮⌡")
+BRACKET_U = {ord(c) for grp in BRACKETS for c in grp}
 
 
 # ---------- scanline profiles ----------
@@ -273,7 +297,12 @@ def _dilated(d):
         if a < 0.99 * a0 or abs(q.area) > 1.01 * a:
             return False
         (p0, p1, p2, p3), (q0, q1, q2, q3) = bounds(p), bounds(q)
-        return p0 - d - 1.5 <= q0 <= p0 + 1.5 and p2 - 1.5 <= q2 <= p2 + d + 1.5 and abs(q1 - p1) <= 1.5 and abs(q3 - p3) <= 1.5
+        if not (p0 - d - 1.5 <= q0 <= p0 + 1.5 and p2 - 1.5 <= q2 <= p2 + d + 1.5 and abs(q1 - p1) <= 1.5 and abs(q3 - p3) <= 1.5):
+            return False
+        # no more ink on a scanline than d at either end of its strokes (a union of the copies filled the notch under `#[` at SemiBold)
+        ys = [p1 + (p3 - p1) * (i + 0.5) / 40 for i in range(40)]
+        length = lambda r: sum(b - a for a, b in r)  # noqa: E731
+        return sum(length(b) > length(a) + 2 * d * len(a) + 6 for a, b in zip(runs(p, ys), runs(q, ys))) <= 1
     return sound
 
 
@@ -322,6 +351,61 @@ def hcompensate(p, a, stem):
         return guarded([lambda q: intersect(intersect(translate(q, -d), q), translate(q, d)),
                         lambda q: intersect(q, intersect(translate(q, -d), translate(q, d)))], p, "erode", _shrunk)
     return guarded([lambda q: _hshift_union(q, d), lambda q: _hshift_union(q, d, -1)], p, "dilate", _dilated(d))
+
+
+SLIVER = 0.2        # x stem: an opening this wide finds strokes thinned to slivers (inspect_glyphs.py's spike)
+SLIVER_GAIN = 0.01  # share of the ink the Dyslexic widening may turn into slivers
+
+
+def _slivers(p, stem):
+    """Share of p's ink an opening by SLIVER * stem removes, read twice (the second a hair off and a little
+    wider: skia's offsets now and then return rubbish) and the smaller kept; None if skia fails both."""
+    out = []
+    for k, d in ((1.0, 0.0), (1.06, 0.013)):
+        try:
+            q = clean(translate(p, d, d / 2) if d else p)
+            a, r = abs(q.area), SLIVER * k * stem
+            out.append(1 - abs(embolden(thin(q, r), r).area) / a if a else 0.0)
+        except PathOpsError:
+            pass
+    return min(out) if out else None
+
+
+def dys_thin(r, f, stem, sliver_stem, want):
+    """The Dyslexic widening after its plain x-scale r (by f): thinned all round by k * (f - 1) * stem, k = 0.3,
+    else 0.15 where 0.3 breaks the pieces and holes (`want`), else r. All round thins the bars and marks too:
+    a k that leaves them slivers (Bold ы ӹ њ: the bowl's top; ӂ: the breve) steps down to 0.25, 0.2, 0.15,
+    then to r. Those in-between steps are tried only after slivers, so the topology rule is as it was."""
+    plain, slivered = None, False
+    for k in (0.3, 0.25, 0.2, 0.15):
+        if k not in (0.3, 0.15) and not slivered:
+            continue
+        try:
+            t = thin(r, k * (f - 1) * stem)
+        except PathOpsError:
+            continue
+        if topology.of_path(t) != want:
+            continue
+        s = _slivers(t, sliver_stem)
+        if s is not None and s > SLIVER_GAIN:
+            plain = _slivers(r, sliver_stem) if plain is None else plain
+            if plain is not None and s > plain + SLIVER_GAIN:
+                slivered = True
+                continue
+        return t
+    # every even step broke the pieces: the x-scale made the uprights heavier and the bars not, and thinned all
+    # round a bar snaps (Dyslexic Bold ю, its stem and bowl: 1.5 x SemiBold's ink, left as it was). Thinned
+    # `up` times less up and down than sideways.
+    for k in () if slivered else (0.3, 0.25, 0.2, 0.15):
+        for up in (2.0, 3.0, 4.0):
+            try:
+                t = remap(thin(remap(r, lambda x, y: (x, y * up)), k * (f - 1) * stem), lambda x, y: (x, y / up))
+            except PathOpsError:
+                continue
+            s = _slivers(t, sliver_stem)
+            if topology.of_path(t) == want and s is not None and s <= SLIVER_GAIN + max(_slivers(r, sliver_stem) or 0.0, 0.0):
+                return t
+    return r
 
 
 def hscale(p, f, stem, ox=0.0):
@@ -400,6 +484,34 @@ def clusters(ps, gap):
     return [q for q, _ in groups]
 
 
+PART_GAP = 45  # units: pieces of a ligature that Fira draws (at wght 400) closer than this are one drawing
+
+
+@lru_cache(maxsize=None)
+def reference_parts():
+    """calt glyph -> the boxes of its parts in Fira's own drawing at wght 400, pieces closer than PART_GAP as one. Not cv30:
+    its bars cross each other at wghts of their own."""
+    return {n: [bounds(q) for q in clusters(pieces(g.path), PART_GAP)]
+            for n, g in glyphs.fira(400.0).items() if not g.unicodes and ".cv30" not in n and not is_empty(g.path)}
+
+
+def by_part(ps, parts):
+    """Pieces ps joined as the reference's parts (reference_parts) they belong to: the part whose box, laid over ps box to
+    box, is nearest to the piece's middle. Read off each weight's own gaps, `>>` was two pieces at Light, each moved whole,
+    and from Regular on one drawing, stretched to the new cells (`***` `<*>` `#=` `%%` likewise)."""
+    bs = [bounds(q) for q in ps]
+    x0, y0, x1, y1 = (f(b[i] for b in bs) for i, f in enumerate((min, min, max, max)))
+    u0, v0, u1, v1 = (f(b[i] for b in parts) for i, f in enumerate((min, min, max, max)))
+    out = {}
+    for q, b in zip(ps, bs):
+        x = u0 + ((b[0] + b[2]) / 2 - x0) * (u1 - u0) / max(x1 - x0, 1.0)
+        y = v0 + ((b[1] + b[3]) / 2 - y0) * (v1 - v0) / max(y1 - y0, 1.0)
+        k = min(range(len(parts)), key=lambda i: (math.hypot(max(parts[i][0] - x, 0, x - parts[i][2]), max(parts[i][1] - y, 0, y - parts[i][3])),
+                                                  math.hypot(x - (parts[i][0] + parts[i][2]) / 2, y - (parts[i][1] + parts[i][3]) / 2)))
+        out.setdefault(k, Path()).addPath(q)
+    return list(out.values())
+
+
 def _pwl(old, new):
     def f(x):
         i = 0 if x < old[0] else len(old) - 2 if x >= old[-1] else max(j for j in range(len(old) - 1) if old[j] <= x)
@@ -410,12 +522,18 @@ def _pwl(old, new):
 PULL = 0.25  # share of Fira's mono pull-together kept for pieces that move as a whole
 
 
-def _map_cells(p, old, new, stem, plain=None):
+def _map_cells(p, old, new, stem, plain=None, overhang=False, joins=None, parts=None):
     """Map artwork drawn on `old` cell boundaries onto `new` boundaries (x only).
     plain: per new cell, the plain character's ink span (x0, x1); Fira's cell centre maps to its
     centre. None = cell boxes. Pieces that fit one cell move as a whole: centred on the plain
     character, keeping PULL of Fira's offset; a piece Fira centred on a cell joint stays on the
-    joint. Wider pieces are remapped and stem-compensated. Moved pieces are nudged off collisions."""
+    joint. Wider pieces are remapped and stem-compensated. Moved pieces are nudged off collisions.
+    overhang: a piece that sticks out of its one cell (at.ss05 at Medium: past 640) is that cell's all
+    the same and moves as a whole, instead of being stretched to the new cell.
+    joins: the (side, x) where Fira's own drawing joins the next cell; ink that only happens to end on a
+    cell line at one weight (Medium's at.ss05) is no join, and drawn on to the new cell it left a spur.
+    None: every tile edge found is taken for a join.
+    parts: the boxes of the reference's parts (by_part); None: pieces closer than 0.3 stem are one."""
     if is_empty(p):
         return p
     plain = plain or list(zip(new, new[1:]))
@@ -423,20 +541,28 @@ def _map_cells(p, old, new, stem, plain=None):
     oldk = sorted(old + [(a + b) / 2 for a, b in zip(old, old[1:])])
     newk = [v for pair in zip(new, mids) for v in pair] + [new[-1]]
     f = _pwl(oldk, newk)
-    edges = [(s, v) for s, v in comicify.tile_edges(p, 0.5 * stem) if s in "lr"]
+    edges = [(s, v) for s, v in comicify.tile_edges(p, 0.5 * stem) if s in "lr"
+             and (joins is None or any(s == a and abs(v - b) < 1 for a, b in joins))]
     if edges:
         p = comicify._extrude(p, edges)
     placed, moved = [], []
-    for q in sorted(clusters(pieces(p), 0.3 * stem), key=lambda q: bounds(q)[0]):
+    for q in sorted(by_part(pieces(p), parts) if parts else clusters(pieces(p), 0.3 * stem), key=lambda q: bounds(q)[0]):
         x0, _, x1, _ = bounds(q)
         cx = (x0 + x1) / 2
         j = min(range(len(old) - 1), key=lambda j: abs((old[j] + old[j + 1]) / 2 - cx))
-        in_old = x0 >= old[j] - 40 and x1 <= old[j + 1] + 40
+        # one cell (at.ss05, the .seq pieces): the piece is that cell's whatever it overhangs (Medium's @
+        # reached past 640, was stretched to the @'s width instead of moved whole: ink 343k against 296k)
+        in_old = overhang or (x0 >= old[j] - 40 and x1 <= old[j + 1] + 40)
         pw = plain[j][1] - plain[j][0]
-        dot = in_old and 1.15 * pw < x1 - x0 < 3 * stem  # Fira's ligature dots are bigger than our period
+        # Fira's ligature dots are bigger than our period. 3 stems held them at Regular and up only: Light's
+        # (180-200 wide, its stem 53) kept Fira's size, so `..=` and colon.uc lost ink Light -> Regular.
+        # A round, full piece (no star: the cv16 asterisks) up to twice the plain character's width is a dot too.
+        w, h = x1 - x0, bounds(q)[3] - bounds(q)[1]
+        round_ = w < 2 * pw and 0.6 * w < h < 1.4 * w and abs(q.area) > 0.7 * w * h
+        dot = in_old and 1.15 * pw < w and (w < 3 * stem or round_)
         in_cell = in_old and (dot or x1 - x0 <= new[j + 1] - new[j] + 20)
         if x1 - x0 <= CELL / 2 and any(abs(cx - b) < 0.15 * CELL for b in old[1:-1]):
-            moved.append(translate(q, f(cx) - cx))  # Fira centred it on a cell joint (`!` hugging `<`)
+            moved.append((j, translate(q, f(cx) - cx)))  # Fira centred it on a cell joint (`!` hugging `<`)
         elif x1 - x0 <= 1.6 * stem or in_cell:
             oc = (old[j] + old[j + 1]) / 2
             slope = (new[j + 1] - new[j]) / (old[j + 1] - old[j])
@@ -445,20 +571,45 @@ def _map_cells(p, old, new, stem, plain=None):
                 oy = y0 if y0 < 20 else (y0 + bounds(q)[3]) / 2  # sits on the baseline: stays there
                 q = remap(q, lambda x, y: (cx + (x - cx) * k, oy + (y - oy) * k))
                 slope = 0.0  # ...and sit exactly where the plain periods do (pulled together they touch in Bold)
-            moved.append(translate(q, mids[j] + (cx - oc) * slope * PULL - cx))
+            moved.append((j, translate(q, mids[j] + (cx - oc) * slope * PULL - cx)))
         else:
             a = (f(x1) - f(x0)) / (x1 - x0)
-            placed.append(hcompensate(remap(q, lambda x, y: (f(x), y)), a, stem))
+            r = remap(q, lambda x, y: (f(x), y))
+            # a stem compensation that changes the remapped piece's pieces and holes (Slab italic `]#`: the
+            # dilation bridged the bracket, set close to the #, to the #) or that hcompensate refuses (a stroke
+            # would wither: Dyslexic Bold `~@` kept all the ink its wide cells gave it, 1.6 x SemiBold's) is
+            # made smaller step by step, then left off, unless that takes a quarter of the ink (bars of `||=`
+            # cv30: thin again, and only half apart at Medium)
+            want, full = topology.of_path(r), hcompensate(r, a, stem)
+            comp = full
+            if want is not None and (full is r or topology.of_path(full) != want):
+                for k in (0.9, 0.75, 0.6, 0.5, 0.35, 0.25, 0.0):
+                    c = hcompensate(r, a, k * stem) if k else r
+                    if (c is not r or not k) and topology.of_path(c) == want and abs(c.area) >= 0.75 * abs(full.area):
+                        comp = c
+                        break
+            placed.append(comp)
     # Whole pieces keep their width while cells shrink: nudge off any collision. Right to left, so
-    # a dot pushed away from the remapped `=` of `..=` in turn pushes its left neighbour.
-    for q in reversed(moved):
+    # a dot pushed away from the remapped `=` of `..=` in turn pushes its left neighbour. Pieces of one cell that stand
+    # over each other go together (the two bars of the last `=` of Bold Italic `==` ss08 were pushed 16 and 64 units).
+    stacks = []
+    for j, q in moved:
+        a, _, b, _ = bounds(q)
+        for k, st in stacks:
+            c, d = min(bounds(o)[0] for o in st), max(bounds(o)[2] for o in st)
+            if k == j and min(b, d) - max(a, c) > 0.5 * min(b - a, d - c):
+                st.append(q)
+                break
+        else:
+            stacks.append((j, [q]))
+    for _, st in reversed(stacks):
         for _ in range(20):
-            hit = [o for o in placed if not is_empty(intersect(embolden(q, 0.25 * stem), o))]
+            hit = [o for o in placed for q in st if not is_empty(intersect(embolden(q, 0.25 * stem), o))]
             if not hit:
                 break
-            qc, oc = (bounds(q)[0] + bounds(q)[2]) / 2, (bounds(hit[0])[0] + bounds(hit[0])[2]) / 2
-            q = translate(q, 8 if qc >= oc else -8)
-        placed.append(q)
+            qc, oc = (bounds(st[0])[0] + bounds(st[0])[2]) / 2, (bounds(hit[0])[0] + bounds(hit[0])[2]) / 2
+            st = [translate(q, 8 if qc >= oc else -8) for q in st]
+        placed += st
     out = Path()
     pen = out.getPen()
     for q in placed:
@@ -472,11 +623,11 @@ def _map_cells(p, old, new, stem, plain=None):
     return out
 
 
-def map_cells(p, old, new, stem, plain=None):
+def map_cells(p, old, new, stem, plain=None, overhang=False, joins=None, parts=None):
     """_map_cells, or (if skia still raises somewhere in it) the bare x remap: right place, right
     advance, stems un-compensated."""
     try:
-        return _map_cells(p, old, new, stem, plain)
+        return _map_cells(p, old, new, stem, plain, overhang, joins, parts)
     except PathOpsError:
         GUARD_FAILS["map_cells"] += 1
         f = _pwl(old, new)
@@ -484,6 +635,19 @@ def map_cells(p, old, new, stem, plain=None):
 
 
 # ---------- the stage ----------
+
+def _base_offset(q, bq, band):
+    """How far right of its own place the base bq sits inside the composite q (compose shifts a
+    composite right for a mark overhanging on the left): the value most scanline edges of the two
+    agree on over the band, 0 if fewer than half agree."""
+    ys = [band[0] + (band[1] - band[0]) * (i + 0.5) / N for i in range(N)]
+    diffs = [v for a, b in zip(runs(q, ys), runs(bq, ys)) if a and b for v in (a[0][0] - b[0][0], a[-1][1] - b[-1][1])]
+    if not diffs:
+        return 0.0
+    m = Counter(round(v) for v in diffs).most_common(1)[0][0]
+    near = sorted(v for v in diffs if abs(v - m) <= 1)
+    return near[len(near) // 2] if 2 * len(near) >= len(diffs) else 0.0
+
 
 def _wide_k(g):
     if not g.unicodes:
@@ -498,9 +662,21 @@ def _wide_k(g):
     return None
 
 
+def _letters(g, cm):
+    """Glyph names of the letters an encoded letter ligature stands for (ĳ: i j; Ĳ: I J), else None.
+    Ligatures of a letter and a modifier or dot (ŉ Ŀ) are letters of their own. A symbol is no letter
+    ligature, whatever its NFKC form (№ is "No"): it keeps its own drawing."""
+    if len(g.unicodes) != 1 or ud.category(chr(g.unicodes[0])) not in ("Lu", "Ll", "Lt"):
+        return None
+    k = ud.normalize("NFKC", chr(g.unicodes[0]))
+    if len(k) < 2 or not all(ud.category(c) in ("Lu", "Ll") and ord(c) in cm for c in k):
+        return None
+    return [cm[ord(c)] for c in k]
+
+
 def _is_cell(g, base):
     us = g.unicodes or (base.unicodes if base is not None else [])
-    return any(comicify._exempt_u(u) for u in us)
+    return any(comicify._exempt_u(u) and u not in BRACKET_U for u in us)
 
 
 def calt_parts(n, calt):
@@ -519,6 +695,8 @@ def proportionalize(gs, family):
     italic = compose._is_italic(gs)
     tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
     sp = Spacing(gs, tan)
+    upright = getattr(gs, "upright", set())
+    joins = comicify._reference()[1]
     calt = features.calt_sources()
     out = GlyphSet(gs).copy_meta(gs)
     T = {}  # respaced Fira glyph -> (f, ox, dx, adv): new = translate(hscale(p, f, ox), dx)
@@ -526,6 +704,8 @@ def proportionalize(gs, family):
     space_adv = gs["space"].adv if "space" in gs else 250
 
     hr = runs(sp.up(gs["H"].path), [H_Y])[0]
+    lr = runs(sp.up(gs["l"].path), [300])[0]  # the stem scripts/inspect_glyphs.py sizes its sliver test by
+    sliver_stem = lr[0][1] - lr[0][0] if lr else sp.stem
     h_width = hr[-1][1] - hr[0][0] if len(hr) == 2 else 0.0
 
     def parts_of(n):  # encoded glyphs (Alpha <- Alphatonos in Greek caps calt) keep their own width
@@ -540,35 +720,61 @@ def proportionalize(gs, family):
         if dys:
             # The Dyslexic stroke is a wedge with flat feet and tucked joins: the sideways erosion
             # scallops it (Ю Ж). Scale plainly, then take the stems' gain off all round, in part.
-            r = remap(q, lambda x, y: (ox + (x - ox) * f, y))
-            for k in (0.3, 0.15):
-                try:
-                    t = thin(r, k * (f - 1) * sp.stem)
-                except PathOpsError:
-                    continue
-                if topology.of_path(t) == want:
-                    return t
-            return r
+            return dys_thin(remap(q, lambda x, y: (ox + (x - ox) * f, y)), f, sp.stem, sliver_stem, want)
         for k in (1, 0.75, 0.5, 0.25, 0):
             r = hscale(q, f, sp.stem * k, ox)
             if topology.of_path(r) == want:
                 break
         return r
 
-    def apply(g, t):
+    def slant(n):
+        """(unslant, slant back) for a glyph: nothing to undo for the full-height tiles italicize kept upright
+        (‖, cv30 bars). Unslanted they leaned left: ‖ got 149 units of white in Sans Italic, and mapped to
+        narrower cells and slanted again the cv30 bars leaned, or were cut to a third (Dyslexic `|||`)."""
+        return (lambda q: q, lambda q: q) if n in upright else (sp.up, sp.down)
+
+    def apply(g, t, b=None):
+        """g spaced as t. b: the letter g is built on: marks that stand clear above or below it keep their drawing and move
+        with it (widened, the breve and dots of Dyslexic ӂ ӝ ӹ were ovals, and those of Sans Bold ӝ broke the stem
+        compensation: every stroke came out 1.6 times as thick as ж's)."""
         f, ox, dx, adv = t
-        q = translate(widen(sp.up(g.path), f, ox), dx)
-        return g.with_(path=sp.down(q), adv=adv)
+        up, down = slant(g.name)
+        q, marks = up(g.path), []
+        if b is not None and abs(f - 1) >= 1e-3:
+            _, lo, _, hi = bounds(up(b.path))
+            ps = [(p, bounds(p)) for p in pieces(clean(q))]
+            groups = [[x for x in ps if x[1][1] >= hi - 20], [x for x in ps if x[1][3] <= lo + 20]]
+            rest = [x for x in ps if not any(x in grp for grp in groups)]
+            if rest and any(groups):
+                q = Path()
+                for p, _ in rest:
+                    q.addPath(p)
+                for grp in filter(None, groups):
+                    c = (min(k[0] for _, k in grp) + max(k[2] for _, k in grp)) / 2
+                    marks += [translate(p, (ox - c) * (1 - f), 0) for p, _ in grp]
+        q = widen(q, f, ox)
+        for p in marks:
+            q.addPath(p)
+        return g.with_(path=down(translate(q, dx)), adv=adv)
+
+    def body(n, case):
+        _, _, lx, rx = sp.measure(sp.up(gs[n].path), case)
+        return rx - lx
+
+    wide_ref = {"Ll": body("n", "Ll"), "Lu": body("H", "Lu")}  # what the WIDE factors multiply
+    own = [cm[ord(c)] for c in "нпилцчкья" if ord(c) in cm]
+    if dys and own:
+        # n is drawn wider there (1.17 x the mean plain Cyrillic letter, in Sans 0.99 x): measured by it, ж ш щ ы ю м came
+        # out a fifth too wide beside н п и
+        wide_ref["Ll"] = sum(body(n, "Ll") for n in own) / len(own)
 
     def autospace(n, g, k=None):
-        q = sp.up(g.path)
+        q = slant(n)[0](g.path)
         case = _case(gs, g)
         f, ox = 1.0, 0.0
         if k:
             L, R, lx, rx = sp.measure(q, case)
-            ref = gs["n" if case == "Ll" else "H"]
-            _, _, rlx, rrx = sp.measure(sp.up(ref.path), "Ll" if case == "Ll" else "Lu")
-            target = k * (rrx - rlx)
+            target = k * wide_ref["Ll" if case == "Ll" else "Lu"]
             if rx - lx < 0.95 * target:
                 f, ox = min(1.8, (target - sp.stem) / (rx - lx - sp.stem)), lx
                 q = widen(q, f, ox)
@@ -592,20 +798,29 @@ def proportionalize(gs, family):
             v = next((SPACES[u] for u in g.unicodes if u in SPACES), space_adv if g.adv == CELL else g.adv)
             new = g.with_(adv=gs[v].adv if isinstance(v, str) else v)
         elif g.origin in ("fira", "built") and g.components and gs.get(g.components[0][0]) is not None \
-                and gs[g.components[0][0]].origin == "fira" and abs(g.adv - gs[g.components[0][0]].adv) < 1:
+                and gs[g.components[0][0]].origin == "fira" and abs(g.adv - gs[g.components[0][0]].adv) < 1 \
+                and not beside(g, gs[g.components[0][0]]):
             b = g.components[0][0]
             regular(b)
-            new = apply(g, T[b]) if b in T else g
-            if b in T:
-                T[n] = T[b]
+            if before(g, gs[b]) or b not in T and out[b] is not gs[b]:  # (ᾩ, on Ὡ)
+                new = built(n, g)
+            else:
+                new = apply(g, T[b], gs[b]) if b in T else g
+                if b in T:
+                    T[n] = T[b]
+        elif g.origin == "fira" and (lig := _letters(g, cm)):
+            # the plain letters, unkerned (no kerning yet); pair_letters sets them again at the end
+            acc, x = Path(), 0.0
+            for c in lig:
+                acc.addPath(translate(regular(c).path, x))
+                x += out[c].adv
+            new = g.with_(path=acc, adv=x)
         elif g.origin == "fira":
             sq = sp.up(g.path)
             if n in H_RELATIVES and h_width:
                 sq = h_fit(sq, h_width)
                 g = g.with_(path=sp.down(sq))
-            if {s for s, _ in comicify.tile_edges(sq, 0.5 * sp.stem)} >= {"l", "r"}:
-                pass  # tiles horizontally (scan lines etc.): keep the cell
-            elif autospace(n, g, _wide_k(g)):
+            if autospace(n, g, _wide_k(g)):
                 new = apply(g, T[n])
         elif g.origin == "built" and not is_empty(g.path):
             new = built(n, g)
@@ -613,18 +828,45 @@ def proportionalize(gs, family):
         done.add(n)
         return new
 
+    def before(g, b):
+        """A capital with a mark left of its base b (Ὠ Ώ): it needs room of its own, as Ἐ and Ὀ have (built). Ὡ to Ὧ and, where
+        compose gave it Ω's advance (Light, the italics), Ὠ got Ω's box and hung 25 units out of it."""
+        if _case(gs, g) != "Lu":  # (nor ⇤, ⇥ mirrored: at SemiBold it was set 52 units further right)
+            return False
+        ys = [sp.cap * (i + 0.5) / 24 for i in range(24)]
+        a, c = ([r[0][0] for r in runs(sp.up(q.path), ys) if r] for q in (g, b))
+        return bool(a and c) and min(a) < min(c) - 20
+
+    def beside(g, b):
+        """A letter with ink right of its base b at the letter's height (the dot of ŀ's alternates): it needs room of
+        its own. Given the base's advance (Light to Medium, where Fira's cell comes out within a unit of it), the dot
+        lay over the next letter."""
+        if _case(gs, g) != "Ll":
+            return False
+        ys = [(sp.xh + 20) * (i + 0.5) / 24 for i in range(24)]
+        a, c = ([r[-1][1] for r in runs(sp.up(q.path), ys) if r] for q in (g, b))
+        return bool(a and c) and max(a) > max(c) + 20
+
     def built(n, g):
         q = sp.up(g.path)
         x0, _, x1, _ = bounds(q)
         case = _case(gs, g)
         b = gs.get(g.components[0][0]) if g.components else None
         if not case.startswith("L") or b is None or b.mark:
-            if x0 < -15 or x1 > g.adv + 15:  # Fira composite symbols placed in a 600 cell
+            # Fira composite symbols placed in a 600 cell: still that wide (control pictures), or overflowing.
+            # Not a copy of a glyph that is spaced already: Dyslexic Italic hyphen.case, the hyphen's 599 wide, was set 96
+            # wider at Regular; cedilla.case, hanging 16 left of its box as ¸ does, twice as wide from SemiBold.
+            # A spacing accent (´ ῀ of Greek) stands 10 to 35 left of its box when unslanted: the same rule at every weight
+            copy = len(g.components) == 1 and b is not None and b.origin == "neue" and abs(b.adv - g.adv) < 1
+            if not copy and (abs(g.adv - CELL) < 1 or x0 < (0 if b is not None and b.mark else -15) or x1 > g.adv + 15):
                 if autospace(n, g):
                     return apply(g, T[n])
             return g
-        # letters: marks sticking out of the base body get the base's sidebearing
-        bq = sp.up(b.path)
+        # letters: the base part goes where this stage put the base (Ὠ follows the respaced Ω, ᾨ
+        # follows Ὠ). Marks sticking out of the base body (band) get the base's sidebearing on that
+        # side; other ink may overhang the box by compose.OVERHANG, compose's own rule, applied
+        # after its left shift s (compose counted s once more on the right: Ἒ had rsb 322).
+        nb, bq = b if parts_of(b.name) is not None else regular(b.name), sp.up(b.path)  # calt pieces: their own pass
         band = (0.0, sp.xh + 20) if case == "Ll" else (0.0, sp.cap)
         L, R = profile(q, *band)
         bL, bR = profile(bq, *band)
@@ -633,13 +875,30 @@ def proportionalize(gs, family):
             return g
         lx, rx = min(xs), max(x for x in R if x is not None)
         blx, brx = min(bxs), max(x for x in bR if x is not None)
-        dl = blx - lx if lx < blx - 20 else 0.0
-        dr = rx - brx if rx > brx + 20 else 0.0
-        if not dl and not dr:
+        (b0, _, b1, _), (n0, _, n1, _) = bounds(bq), bounds(sp.up(nb.path))
+        if abs((n1 - n0) - (b1 - b0)) >= 1:  # a widened base (WIDE): not followed
+            nb, n0 = b, b0
+        d, s, o = n0 - b0, _base_offset(q, bq, band), compose.OVERHANG
+        (X0, _, X1, _), (B0, _, B1, _) = bounds(g.path), bounds(b.path)  # compose's limits hold as drawn (slanted)
+        past = X0 + d - s < min(0.0, B0 + d) - o  # ink beyond compose's limit on the left
+        e = max(0.0, blx + s - lx if lx < blx + s - 20 else 0.0, s - d - o - X0 if past else 0.0)  # room left of the base
+        t = d - s + e
+        adv = nb.adv + e + (rx - brx - s if rx > brx + s + 20 else 0.0)
+        adv += max(0.0, X1 + t - max(adv, B1 + s + t) - o)
+        if abs(t) < 1e-3 and abs(adv - g.adv) < 1e-3:
             return g
-        return g.with_(path=sp.down(translate(q, dl)) if dl else g.path, adv=g.adv + dl + dr)
+        return g.with_(path=sp.down(translate(q, t)), adv=adv)
 
     done = set()
+    for grp in BRACKETS:  # one shift and one advance per bracket; pieces are upright, so no sp.up
+        s = {n: sp.sbs(gs[n].path, "S") for n in (cm.get(ord(c)) for c in grp) if n and not is_empty(gs[n].path)}
+        s = {n: v for n, v in s.items() if v}
+        if s:
+            dx = max(lsb - lx for lsb, _, lx, _ in s.values())
+            adv = max(rx + dx + rsb for _, rsb, _, rx in s.values())
+            for n in s:
+                out[n] = gs[n].with_(path=translate(gs[n].path, dx), adv=adv)
+                done.add(n)
     for n in gs:
         if parts_of(n) is None:
             try:
@@ -692,18 +951,25 @@ def proportionalize(gs, family):
         advs, old, new = cells(parts_of(n))
         if ".spacer" in n:
             out[n] = g.with_(path=Path(), adv=advs[-1])
-        elif ".liga" in n and all(c in out and out[c].unicodes and chr(out[c].unicodes[0]).isalpha() for c in parts_of(n)):
-            # letter ligatures (www, ss10 fi fl): Fira squeezes its own letterforms into cells.
+        elif (".liga" in n or ".salt_low" in n) and all(c in out and out[c].unicodes and chr(out[c].unicodes[0]).isalpha()
+                                                         for c in parts_of(n)):
+            # letter ligatures (www, ss10 fi fl) and the i j l calt puts after f F I T (i.salt_low: Fira
+            # lowers the flag that would hit the f): Fira squeezes its own letterforms into cells.
             # Proportional text has room, so they are the family's plain letters.
             acc = Path()
-            for c, x in zip(parts_of(n), new):
-                acc.addPath(translate(out[c].path, x))
+            items = [translate(out[c].path, x) for c, x in zip(parts_of(n), new)]
+            if n == "w_w_w.liga":
+                items = _apart(items, PAIR_GAP * sp.stem)  # italic w's touch at Regular and up, not at Light
+            for q in items:
+                acc.addPath(q)
             out[n] = g.with_(path=acc, adv=advs[-1])
         elif g.origin == "built" and ".liga" in n and g.components and all(c in gs for c, _, _ in g.components):
             out[n] = g.with_(path=rebuild(g, old, new), adv=advs[-1])
         else:
             pl = None if ".seq" in n else plain_spans(parts_of(n), new)
-            out[n] = g.with_(path=sp.down(map_cells(sp.up(g.path), old, new, sp.stem, pl)), adv=advs[-1])
+            up, down = slant(n)
+            out[n] = g.with_(path=down(map_cells(up(g.path), old, new, sp.stem, pl, n == "at.ss05", joins.get(n, ()),
+                                                 reference_parts().get(n))), adv=advs[-1])
         return out[n]
 
     def plain_spans(parts, new):
@@ -745,23 +1011,92 @@ def proportionalize(gs, family):
     return out
 
 
+PAIR_GAP = 0.25  # x stem: white the letters of ĳ Ĳ keep between them
+
+
+TOUCH = 6  # units: letters closer than this are set PAIR_GAP apart
+
+
+def _apart(items, gap):
+    """Letters that touch their neighbour (closer than TOUCH) step right until `gap` of white lies between
+    them; the run is centred on its old place, half the extra on each side."""
+    out, extra = [], 0.0
+    for q in items:
+        q = translate(q, extra)
+        if out and not is_empty(out[-1]) and not is_empty(intersect(embolden(out[-1], TOUCH), q)):
+            for _ in range(60):
+                q, extra = translate(q, 2), extra + 2
+                if is_empty(intersect(embolden(out[-1], gap), q)):
+                    break
+        out.append(q)
+    return [translate(q, -extra / 2) for q in out] if extra else out
+
+
+def pair_letters(gs):
+    """Fira's letter ligatures (ĳ Ĳ, see _letters): the family's finished letters side by side, kerned
+    as the pair. Run last (from add_homoglyph_kerning), so serifs and slabs are the letters' own and
+    the inner gap is the pair's: serifize and the Slab transform treat the ligature as one letter.
+    proportionalize sets them from the plain letters already, for the stages in between. Where the
+    letters come closer than PAIR_GAP (italic j under i's foot: touching from Regular up) the second steps
+    right to PAIR_GAP clear: welded, the ligature changed its pieces from one weight to the next."""
+    cm, kv = gs.by_unicode(), kern(gs)
+    lr = runs(gs["l"].path, [300])[0] if "l" in gs else []
+    gap = PAIR_GAP * ((lr[0][1] - lr[0][0]) if lr else 80.0)
+    out = GlyphSet(gs).copy_meta(gs)
+    for n, g in gs.items():
+        lig = _letters(g, cm) if g.origin == "fira" else None
+        if lig:
+            acc, x = Path(), 0.0
+            for a, b in zip(lig, lig[1:] + [None]):
+                q = translate(gs[a].path, x)
+                # closer than `gap` (italic j's tail under i's foot or its slab, touching at Regular and up): the
+                # letter steps right until `gap` clear; the same rule at every weight, so the spacing steps evenly
+                if not (is_empty(acc) or is_empty(q)):
+                    reach = embolden(acc, gap)
+                    for _ in range(40):
+                        if is_empty(intersect(reach, q)):
+                            break
+                        q, x = translate(q, 4), x + 4
+                acc.addPath(q)
+                x += gs[a].adv + (kv(a, b) if b else 0)
+            out[n] = g.with_(path=acc, adv=x)
+    return out
+
+
 def add_homoglyph_kerning(gs):
-    """Extend kern groups/pairs to homoglyphs (Cyrillic А kerns as A). Run after features_for."""
+    """Extend kern groups/pairs to homoglyphs (Cyrillic А kerns as A) and to the drawn letters (KERN_AS:
+    ẽ kerns as e). Run after features_for.
+    Letter ligatures are set again from the finished letters (pair_letters) and kern as their first
+    letter on the left side and their last letter on the right (DĲ as DI, ĲU as JU)."""
+    gs = pair_letters(gs)
     cm = gs.by_unicode()
-    twins = {}
+    twins = {"kern1": {}, "kern2": {}}  # side -> glyph -> glyphs that kern as it on that side
     for h, lat in HOMOGLYPHS.items():
         if ord(h) in cm and ord(lat) in cm:
-            twins.setdefault(cm[ord(lat)], []).append(cm[ord(h)])
+            for side in twins.values():
+                side.setdefault(cm[ord(lat)], []).append(cm[ord(h)])
+    for n, g in gs.items():
+        lig = _letters(g, cm) if g.origin == "fira" else None
+        if lig:
+            twins["kern2"].setdefault(lig[0], []).append(n)
+            twins["kern1"].setdefault(lig[-1], []).append(n)
+    exact = set()  # drawn letters: their base's own pairs too, though they join its groups
+    for sides, table in ((("kern1", "kern2"), KERN_AS), (("kern1",), KERN1_AS)):
+        for h, lat in table.items():
+            if ord(h) in cm and ord(lat) in cm:
+                for s in sides:
+                    twins[s].setdefault(cm[ord(lat)], []).append(cm[ord(h)])
+                exact.add(cm[ord(h)])
     out = GlyphSet(gs).copy_meta(gs)
     grouped = set()
     for k, members in out.groups.items():
-        add = [t for m in members for t in twins.get(m, [])]
+        add = [t for m in members for t in twins.get(k.split(".")[1], {}).get(m, [])]
         if add:
             out.groups[k] = list(members) + add
             grouped |= {(k.split(".")[1], t) for t in add}  # (kern1|kern2, glyph)
     for (l, r), v in list(gs.kerning.items()):
-        ls = [l] + ([] if l.startswith("@") else [t for t in twins.get(l, []) if ("kern1", t) not in grouped])
-        rs = [r] + ([] if r.startswith("@") else [t for t in twins.get(r, []) if ("kern2", t) not in grouped])
+        ls = [l] + ([] if l.startswith("@") else [t for t in twins["kern1"].get(l, []) if ("kern1", t) not in grouped or t in exact])
+        rs = [r] + ([] if r.startswith("@") else [t for t in twins["kern2"].get(r, []) if ("kern2", t) not in grouped or t in exact])
         for a in ls:
             for b in rs:
                 out.kerning.setdefault((a, b), v)

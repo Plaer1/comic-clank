@@ -18,9 +18,12 @@ Heavy transform, every glyph (Latin, Fira-derived, ligatures), italics in unslan
     Baseline, descender, cap and ascender levels stay where the Bold base has them. True
     lowercase (Ll, and unencoded alternates/ligatures of Ll; S2 rules, never caps or digits)
     maps its x top to SLAB xh; combining above-marks ride along;
-  - detached pieces above the body (i dot, accents) move up 2 dy, so their gap is kept; any
+  - detached pieces above the body (i dot, accents) move up 2 dy, so their gap is kept; a comma
+    or iota under a letter moves down, and the caron of ď ľ ť right, where it would come closer than GAP; any
     other pieces the embolden would merge (dieresis dots, ! ? quotes) grow apart, keeping GAP;
   - growth into closed counters capped at sans.HOLE_CAP;
+  - a notch the growth would fill from end to end (the white between the bars of €) stops it: less vertical
+    growth, a wider letter, or less growth (_glyph);
   - .liga art: x -> width * x + g(x), g flat at each cell's plain-glyph offset over the middle 60%
     of the cell, ramping between, so bodies match plain text and bars stay joined (S6 contract);
   - ink cut flat at the box edges (.seq joins, tiling glyphs, vertical line tiles) is clipped back
@@ -42,8 +45,10 @@ PLATEAU = 0.3  # half-width of a ligature cell's plain-glyph plateau, as a share
 GAP = 28       # white kept between separate pieces of a glyph (or their own gap, if smaller)
 STEPS = 4      # grow-apart resolution
 SLOT = 1.25 * GAP  # width of a reopened gap (_reopen)
+SHUT, SHUT_WIDE = 4, 6  # strips (of comicify.GAP_STRIPS) of one notch the growth may not fill: between level bars, between uprights
 TRACE = False  # print what _reopen did with each pocket
 CAPS = (sans.HOLE_CAP, 8, 4, 0)  # growth allowed into a counter: the first that keeps their number
+KEEP = 3 * topology.DUST  # units^2 a kept counter keeps at least (when the base's counters are twice that)
 MERGED = []    # glyphs whose grow-apart failed (plain embolden used; pieces may touch)
 UNGROWN = []   # glyphs the guard kept un-emboldened
 _LINE = comicify._line_map()
@@ -82,15 +87,52 @@ def _try(fn, a0):
     return q if a >= 0.99 * a0 and abs(q.area) <= 1.01 * a else None
 
 
+def _steady(fn, q, good):
+    """fn(q) if good(result), else fn run a hair off (skia misfires on some exact coordinates:
+    thin(D, 1) kept 7k of the 32k D of SemiBold ␑; a 72k piece of SemiBold Italic κ grew to 53k).
+    None if no try is good."""
+    for dx, dy in ((0.0, 0.0), (0.013, 0.007), (-0.011, 0.009)):
+        try:
+            r = translate(fn(translate(q, dx, dy)), -dx, -dy) if dx else fn(q)
+        except pathops.PathOpsError:
+            continue
+        if good(r):
+            return r
+    return None
+
+
 def _apart(ps, d, a):
     """Grow pieces in steps, each stopping GAP short of the others (or at its own outline).
-    A piece whose step comes back damaged (skia) sits that step out."""
+    A step skia damages (a union that lost part of the piece; slivers where the keep-out runs
+    along the piece's own edge, the ring of Bold ©) is drawn again without the union, then with
+    the keep-out held a unit off the piece; the grown piece and the check's core are drawn a
+    hair off when skia's own result is impossible (_steady). A piece sits a step out only when
+    every way comes back damaged: each sat-out step cost a quarter of its growth (SemiBold |]
+    and Bold © ‰ came out lighter than the weight below)."""
     for _ in range(STEPS):
         nxt = []
         for i, q in enumerate(ps):
             keep_out = _grow(_join(ps[:i] + ps[i + 1:]), d / STEPS + GAP, a)
-            g = _try(lambda: union(q, difference(_grow(q, d / STEPS, a), keep_out)), sans.ink(q))
-            nxt.append(q if g is None or sans.ink(intersect(g, q)) < 0.995 * sans.ink(q) else g)
+            a0 = sans.ink(q)
+            grown = _steady(lambda x: _grow(x, d / STEPS, a), q, lambda r: sans.ink(r) >= a0)
+            # no sound grown at any try (the = bars of Medium Italic !==): no bound, the union alone, as before
+            most = sans.ink(grown) * 1.01 + 1 if grown is not None else None  # (its ink reads up to 0.2% low: ῼ)
+            grown = grown if grown is not None else _grow(q, d / STEPS, a)
+            core = _steady(lambda x: thin(x, 1.0), q, lambda r: sans.ink(r) >= 0.8 * a0) or q  # checks clear of the edge
+            ac = sans.ink(core)
+            g = None
+            for fn in (lambda: union(q, difference(grown, keep_out)),
+                       lambda: difference(grown, difference(keep_out, q)),
+                       lambda: difference(grown, difference(keep_out, embolden(q, 1.0)))):
+                g = _try(fn, a0)
+                if g is not None and most is not None and sans.ink(g) > most:  # skia filled a counter (the ring of
+                    g = _try(lambda g=g: intersect(g, grown), a0)  # Bold ©): keep what the step can add
+                if g is not None and (most is None or sans.ink(g) <= most) and sans.ink(intersect(g, core)) >= 0.995 * ac:
+                    break
+                g = None
+            if g is not None:  # growth the keep-out cut loose from its piece goes (specks: the grow-apart
+                g = _join([c for c in proportional.pieces(g) if not is_empty(intersect(c, q))])  # of E002 failed)
+            nxt.append(q if g is None else g)
         ps = nxt
     return clean(_join(ps))
 
@@ -136,20 +178,24 @@ def _holes(p):
 
 def _embolden(p, d, a, name):
     """_bold, with growth into closed counters capped: at sans.HOLE_CAP, or at the first smaller
-    cap that keeps their number (a narrow counter fills at 13, a waisted one splits in two)."""
+    cap that keeps their number (a narrow counter fills at 13, a waisted one splits in two). A
+    counter left as a speck (under KEEP units^2, the base's counters being larger) is not kept:
+    polish's refit takes it under topology.DUST (Slab Light U+E001: 1365 units^2 -> 32 -> 26)."""
     bold = _bold(p, d, a, name)
     if bold is None:
         return Path()  # unsound: grow_guarded retries, then keeps the input and counts it
     old, a0 = sans.counters(p), sans.ink(p)
     if is_empty(old):
         return bold
-    n, best = len(_holes(p)), None
+    base = _holes(p)
+    n, best = len(base), None
+    least = min([KEEP] + [0.5 * abs(h.area) for h in base])
     for c in CAPS:
         q = bold if d <= c else _try(lambda: difference(bold, thin(old, c) if c else old), a0)
         if q is None:
             continue
         best = best or q
-        if sum(1 for h in _holes(q) if not is_empty(intersect(h, old))) == n:
+        if sum(1 for h in _holes(q) if not is_empty(intersect(h, old)) and abs(h.area) >= least) == n:
             return q
     return best or bold
 
@@ -467,7 +513,12 @@ def _guarded(p, d, a, name):
     if d <= 0:
         return p
     fails = sans.GUARD_FAILS["slab"]
-    q = sans.grow_guarded(lambda r: _embolden(r, d, a, name), p, "slab", reach=max(d, d * a))
+    for dx, dy in ((0.0, 0.0), (-0.011, 0.009)):  # skia misfired twice on Regular </ (kept un-emboldened): a hair off
+        sans.GUARD_FAILS["slab"] = fails
+        q = translate(sans.grow_guarded(lambda r: _embolden(r, d, a, name), translate(p, dx, dy), "slab",
+                                        reach=max(d, d * a)), -dx, -dy)
+        if sans.GUARD_FAILS["slab"] == fails:
+            break
     if sans.GUARD_FAILS["slab"] > fails:
         # a crowd of marks (Ω with breathing, accent and iota) defeats the grow-apart and the glyph
         # would stay at its input weight, light among heavy letters: retry from spread pieces
@@ -488,6 +539,26 @@ def _guarded(p, d, a, name):
         return _reopen(q, p, d, d * a, name)
     except pathops.PathOpsError:
         return q
+
+
+def _plug(q):
+    """q with its pinholes filled: white under topology.DUST the embolden shut in. Too small to
+    count, but polish's curve refit grows them (a 27 unit^2 hole in the crotch of Slab Medium
+    four.numr and its superior became 30: a new hole)."""
+    try:
+        cs = list(clean(q).contours)
+    except pathops.PathOpsError:
+        return q
+    if len(cs) < 2:
+        return q
+    outer = max(cs, key=lambda c: abs(c.area)).clockwise
+    pins = Path()
+    for c in cs:
+        if c.clockwise != outer and abs(c.area) < topology.DUST:
+            c.draw(pins.getPen())
+    if is_empty(pins):
+        return q
+    return _try(lambda: union(q, pins), sans.ink(q)) or q
 
 
 def _ymap(dy, t0, t1):
@@ -529,6 +600,29 @@ def _is_lower(gs, name):
     return bool(us) and unicodedata.category(chr(us[0])) == "Ll"
 
 
+def _char(gs, g):
+    us = g.unicodes or (gs[g.name.split(".")[0]].unicodes if g.name.split(".")[0] in gs else [])
+    return chr(us[0]) if us else ""
+
+
+def _is_letter(gs, g):
+    return unicodedata.category(_char(gs, g) or " ")[0] == "L"
+
+
+BESIDE = set("ďľťĽ")  # the caron stands beside the stem
+
+
+def _beside(ps, d, dy):
+    """The pieces of a BESIDE letter with the caron so far to the right that the growth leaves GAP, and how far (its
+    advance grows by that). It was cut out of the stem's side and its own, with ragged edges, at every weight."""
+    ps = sorted(ps, key=sans.ink)
+    wide = [_grow(q, d + GAP / 2, dy / d if d > 0 else 1) for q in (_join(ps[1:]), ps[0])]
+    for dx in range(0, 160, 4):
+        if is_empty(intersect(wide[0], translate(wide[1], dx, 0))):
+            return [translate(ps[0], dx, 0), *ps[1:]], dx
+    return ps, 0
+
+
 def _lift(gs, g, up, parts):
     """S2 lift_kind restricted to true lowercase: 'x' only for Ll (and alternates/ligatures of it),
     'shift' only for combining marks."""
@@ -559,7 +653,83 @@ def _xmap(b_old, k, off):
     return lambda x: k * x + g(x)
 
 
-def _glyph(gs, g, k, d, t, dy, tan, xtop, cap):
+def rule(gs, g, tan, xtop, cap):
+    """(share of the vertical growth, widening, (embolden, vertical growth) at most): what keeps g's notches open (no
+    SHUT strips of one filled) at Bold, which grows most. Level bars (€ ¥ ∊ ⊆ ⁶) give up some of the vertical growth; a
+    letter with upright strokes as close (м Ҝ) is drawn wider; an operator, № ™ ⁴ or ₄ (⟰ ⊮) takes no more than the growth
+    of the last weight that leaves it open. Other symbols (␖ �) stay as they grow. One decision, on the plain set, for
+    every weight and both families: taken weight by weight, м was 12% wider at Bold alone and ⊈ thin at Regular."""
+    k, d, t, dy = params("Bold")
+    cut, cedilla = _hung(gs, g), {0xB8, 0x327} & set(g.unicodes)
+    if g.name in ("four.numr", "four.dnom") or 0x2084 in g.unicodes:  # (drawn as ⁴)
+        g = gs[gs.by_unicode()[0x2074]]
+    if g.mark and not cedilla or not g.unicodes or is_empty(g.path):
+        return 1.0, 1.0, None
+    us = g.unicodes
+    up = lambda p: remap(p, lambda x, y: (x - (y - I.OY) * tan, y)) if tan else p  # noqa: E731
+    g = g.with_(path=up(g.path))
+    if cut is not None or cedilla:  # the vertical growth the cedilla's hook has room for; the letter grows as its plain letter
+        under = lambda p: intersect(p, rect(-5000, -5000, 5000, -20))  # noqa: E731
+        for share in (1.0, 0.75, 0.5, 0.25, 0.1):
+            q = under(_drawn(gs, g, k, d, t, dy * share if cedilla else dy, 0.0, xtop, cap, dy * share, cut).path)
+            if _mouth(q) and comicify.shut(under(g.path), q, False) < SHUT:
+                break
+        return share, 1.0, None
+    draw = lambda k, d, dy: _drawn(gs, g, k, d, t, dy, 0.0, xtop, cap)  # noqa: E731
+    shut = lambda q, level: comicify.shut(g.path, q.path, not level)  # noqa: E731
+    r = draw(k, d, dy)
+    if r is g:
+        return 1.0, 1.0, None
+    cat, up, wide = unicodedata.category(chr(us[0])), 1.0, 1.0
+    if cat != "So" and shut(r, True) >= SHUT:
+        for up in (0.75, 0.5, 0.25, 0.1):
+            r = draw(k, d, dy * up)
+            if shut(r, True) < SHUT:
+                break
+        else:
+            up, r = 1.0, draw(k, d, dy)
+    if cat[0] == "L" and shut(r, False) >= SHUT_WIDE:
+        for wide in (1.04, 1.08, 1.12, 1.16, 1.2):
+            if shut(draw(k * wide, d, dy * up), False) < SHUT_WIDE:
+                break
+        else:
+            wide = 1.0
+    most = SHUT_WIDE if cat == "Sm" or us[0] in (0x2116, 0x2120, 0x2122) else SHUT if us[0] == 0x2074 else None
+    if most and shut(r, False) >= most and not any(_flat(g.path, s, v, 0.5 * BOLD_STEM) for s, v in (("l", 0), ("r", g.adv))):
+        for w in list(C.WEIGHTS)[-2::-1]:  # the four shafts of ⟰ (not a tile: ⟴)
+            _, d2, _, dy2 = params(w)
+            if shut(draw(k, d2, min(dy2, dy * up)), False) < most:
+                return up, wide, (d2, dy2)
+    return up, wide, None
+
+
+def _glyph(gs, g, k, d, t, dy, tan, xtop, cap, rule=(1.0, 1.0, None)):
+    """_drawn under g's rule: the widening grows with the weight, from none at Light."""
+    up, wide, most = rule
+    d0, d1 = params("Light")[1], params("Bold")[1]
+    k *= 1 + (wide - 1) * (d - d0) / (d1 - d0)
+    if most:
+        d, dy = min(d, most[0]), min(dy, most[1])
+    low, cut = min(dy, up * params("Bold")[3]), _hung(gs, g)
+    return _drawn(gs, g, k, d, t, dy, tan, xtop, cap, low, cut) if cut is not None else _drawn(gs, g, k, d, t, low, tan, xtop, cap)
+
+
+def _hung(gs, g):
+    """The height under which g is a cedilla (just below its plain letter), or None."""
+    plain = serif.HUNG.get(chr(g.unicodes[0])) if g.unicodes else None
+    return bounds(gs[gs.by_unicode()[ord(plain)]].path)[1] - 2 if plain else None
+
+
+def _mouth(q):
+    """No white of the cedilla q is under 14 units wide: its hook keeps a mouth, not a hairline."""
+    try:
+        return abs(clean(thin(embolden(q, 7), 7)).area) - abs(q.area) < 150  # (its corners round off by some 60)
+    except pathops.PathOpsError:
+        return False
+
+
+def _drawn(gs, g, k, d, t, dy, tan, xtop, cap, low=None, cut=None):
+    """g under the heavy transform. Below `cut` (a cedilla) the vertical growth is `low`."""
     if any(comicify._exempt_u(u) for u in g.unicodes) or (
             not g.unicodes and g.name.split(".")[0] in gs and
             any(comicify._exempt_u(u) for u in gs[g.name.split(".")[0]].unicodes)):
@@ -587,8 +757,26 @@ def _glyph(gs, g, k, d, t, dy, tan, xtop, cap):
     q = remap(q, lambda x, y: (f(x), fy(y)))
     ps = proportional.pieces(q)
     if len(ps) > 1:  # detached dots and accents above the body: up 2 dy, so their gap survives
-        q = _join([translate(s, 0, 2 * dy) if bounds(s)[1] >= t1 - dy + 5 else s for s in ps])
-    q = _guarded(q, d, dy / d if d > 0 else 1, g.name)
+        foot = bounds(max(ps, key=lambda s: abs(s.area)))[1]
+        letter = abs(foot - dy) < 30 and _is_letter(gs, g)
+
+        def shift(b):
+            if b[1] >= t1 - dy + 5:
+                return 2 * dy
+            # a comma or iota under a letter (ș ț ļ Ģ ᾳ were cut apart, with ragged ends)
+            return -max(0.0, GAP + 2 * dy - (foot - b[3])) if letter and b[3] < dy else 0.0
+        ps = [translate(s, 0, shift(bounds(s))) for s in ps]
+        if _char(gs, g) in BESIDE:
+            ps, dx = _beside(ps, d, dy)
+            new_adv += dx
+        q = _join(ps)
+    grow = lambda q, dy: _plug(_guarded(q, d, dy / d if d > 0 else 1, g.name))  # noqa: E731
+    if cut is None:
+        q = grow(q, dy)
+    else:
+        y = fy(cut)
+        q = union(grow(intersect(q, rect(-5000, y, 5000, 5000)), dy),
+                  grow(translate(intersect(q, rect(-5000, -5000, 5000, y)), 0, low - dy), low))
     if tan:
         q = remap(q, lambda x, y: (x + (y - oy) * tan, y))
     if edges or vt:
@@ -602,20 +790,20 @@ def _glyph(gs, g, k, d, t, dy, tan, xtop, cap):
     return g.with_(path=q, adv=new_adv)
 
 
-def transform(gs, weight, italic):
-    """The heavy S4 transform on a spaced (and slabbed) Bold set."""
+def transform(gs, weight, italic, plain):
+    """The heavy S4 transform on a spaced (and slabbed) Bold set; plain: the same set before the slabs."""
     k, d, t, dy = params(weight)
     tan = math.tan(math.radians(-C.ITALIC_ANGLE)) if italic else 0.0
     xtop, cap = gs["x"].bounds[3], gs["H"].bounds[3]
-    return gs.mapped(lambda g: _glyph(gs, g, k, d, t, dy, tan, xtop, cap))
+    return gs.mapped(lambda g: _glyph(gs, g, k, d, t, dy, tan, xtop, cap, rule(plain, plain[g.name], tan, xtop, cap)))
 
 
 def slabify(gs, family, weight, italic):
-    gs = proportional.proportionalize(gs, "Sans")
+    gs = plain = proportional.proportionalize(gs, "Sans")
     if family == "SlabSerif":
         # slabs of neighbouring stems (h m K k w) stop short, so the embolden leaves GAP between them
         gs = serif.serifize(gs, "Bold", italic, gap=2 * params(weight)[1] + GAP)
-    return transform(gs, weight, italic)
+    return transform(gs, weight, italic, plain)
 
 
 # ---------- self-check + proofs: uv run python -m pipeline.slab ----------

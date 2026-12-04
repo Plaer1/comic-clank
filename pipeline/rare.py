@@ -17,8 +17,9 @@ import math
 from pathops import PathOpsError
 
 from . import config as C, topology
-from .geom import bounds, clean, intersect, is_empty, rect, remap, translate, union
+from .geom import Path, bounds, clean, difference, embolden, intersect, is_empty, rect, remap, thin, translate, union
 from .proportional import runs
+from .sans import components
 
 FAR = 5000
 DZZHE = {0x52A: (0x414, 0x416), 0x52B: (0x434, 0x436)}
@@ -52,19 +53,141 @@ def _stems(p, y):
     return [(a, b) for a, b in r if b - a > 8]
 
 
+def _uprights(p, least):
+    """(left, right) of each vertical stroke of p: the columns, 2 units apart, where one vertical piece of ink runs
+    at least `least` long (a stem; never the crossbar or an arm, which are short in every column)."""
+    x0, _, x1, _ = bounds(p)
+    xs = [x0 + 2 * i for i in range(int((x1 - x0) / 2) + 1)]
+    cols = [x for x, r in zip(xs, runs(remap(p, lambda x, y: (y, x)), xs)) if r and max(b - a for a, b in r) >= least]
+    groups = []
+    for x in cols:
+        if groups and x - groups[-1][1] <= 2.5:
+            groups[-1][1] = x
+        else:
+            groups.append([x, x])
+    return groups
+
+
+def _mid(p):
+    x0, y0, x1, y1 = bounds(p)
+    return (x0 + x1) / 2, (y0 + y1) / 2
+
+
+FILL_POCKET = 3000.0  # a pocket smaller than this (units^2) is filled, not opened: a sliver of white in a corner
+
+
+def _open(p, width, most=1):
+    """p with every hole beyond the `most` largest undone. A small one (under FILL_POCKET) is a sliver of white in a
+    corner where two strokes meet: filled. A larger one is a counter two strokes close: opened to the white outside, a
+    slot `width` wide cut through the thinnest wall between the hole and the outside, where that keeps the pieces and
+    takes one hole away. None where one cannot be (a wall the cut would have to take too much of the glyph to reach)."""
+    p = clean(p)
+    while True:
+        t = topology.of_path(p)
+        if t is None or t[1] <= most:
+            return p if t is not None and t[1] <= most else None
+        cs = [c for c in p.contours if abs(c.area) >= topology.DUST]
+        outer = max(cs, key=lambda c: abs(c.area)).clockwise
+        solid = Path()
+        for c in cs:
+            if c.clockwise == outer:
+                c.draw(solid.getPen())
+        solid = clean(solid)
+        holes = sorted((c for c in cs if c.clockwise != outer), key=lambda c: abs(c.area))
+        h = holes[0]  # the smallest of the extra ones: the largest hole is the letter's own counter
+        if len(holes) <= most:
+            return p
+        hole = Path()
+        h.draw(hole.getPen())
+        hole = clean(hole)
+        got = None
+        try:
+            if abs(h.area) < FILL_POCKET:
+                got = clean(union(p, embolden(hole, 1.0)))
+            else:
+                for d in range(4, 200, 4):
+                    leak = difference(embolden(hole, d), solid)
+                    if is_empty(leak) or abs(leak.area) < 1:
+                        continue
+                    (lx, ly), tip = _mid(leak), intersect(embolden(leak, d + 3), hole)
+                    if is_empty(tip):
+                        break
+                    hx, hy = _mid(tip)
+                    n = math.hypot(lx - hx, ly - hy) or 1.0
+                    ux, uy = (lx - hx) / n, (ly - hy) / n
+                    (ax, ay), (bx, by) = (hx - 4 * ux, hy - 4 * uy), (lx + 4 * ux, ly + 4 * uy)
+                    slot = Path()
+                    pen = slot.getPen()
+                    pen.moveTo((ax - uy * width / 2, ay + ux * width / 2))
+                    pen.lineTo((bx - uy * width / 2, by + ux * width / 2))
+                    pen.lineTo((bx + uy * width / 2, by - ux * width / 2))
+                    pen.lineTo((ax + uy * width / 2, ay - ux * width / 2))
+                    pen.closePath()
+                    got = clean(difference(p, slot))
+                    break
+        except PathOpsError:
+            return None
+        if got is None or topology.of_path(got) != (t[0], t[1] - 1) or abs(got.area) < 0.985 * abs(p.area):
+            return None
+        p = got
+
+
+CLEAR = 18  # white a cut opens between Ж's arm and Д's slab or foot (unweld's GAP)
+
+
 def _dzzhe(d, zh):
-    """Д with the right half of Ж: Ж's middle stem lands on Д's right stem."""
-    _, y0, _, y1 = bounds(zh)
-    y = y0 + 0.5 * (y1 - y0)
-    zs = _stems(zh, y)
-    cx = (bounds(zh)[0] + bounds(zh)[2]) / 2
-    mid = min(zs, key=lambda s: abs((s[0] + s[1]) / 2 - cx))
-    ds = _stems(d, y)
+    """Д with the right half of Ж: Ж's middle stem, cut at its middle, on Д's right stem, centre on centre. Read as
+    the columns where the ink runs nearly the full height: at mid height the stems of Ж are joined to its arms by
+    the crossbar, so a run there is the crossbar, not the stem (that put the half one bar length right of Д's stem,
+    with a slot between the two that closed into a counter of its own: Sans Bold, every Serif Ԫ). Where Ж's arms run
+    into Д's slabs and feet (Serif Mono, the Dyslexic monos), they close counters of their own: each is opened to
+    the outside, a slot CLEAR wide. Two counters (Д's, and the one Ж's half leaves between the stems) are one shape
+    only when the two stems lie on each other."""
+    x0, y0, x1, y1 = bounds(zh)
+    tall = 0.85 * (y1 - y0)
+    zs, ds = _uprights(zh, tall), _uprights(d, tall)
     if not zs or not ds:
         return None
-    half = intersect(zh, rect(mid[0], -FAR, FAR, FAR))
-    half = translate(half, ds[-1][0] - mid[0])
-    return _join(d, half), bounds(half)[2]
+    cx = (x0 + x1) / 2
+    mid = min(zs, key=lambda s: abs((s[0] + s[1]) / 2 - cx))
+    zc, dc = (mid[0] + mid[1]) / 2, (ds[-1][0] + ds[-1][1]) / 2
+    base = translate(intersect(zh, rect(zc, -FAR, FAR, FAR)), dc - zc)
+    right = ds[-1][1]
+    best = None
+    for dx in SHIFTS:  # a little to the right, where the leg nearly closes on Д's foot: the pinch shuts in the curve refit
+        half = translate(base, dx) if dx else base
+        p = _join(d, half)
+        t = topology.of_path(p)
+        if t is not None and t[0] == 1 and t[1] > 1:
+            q = _open(p, CLEAR)
+            if q is not None:
+                p = q
+                t = topology.of_path(p)
+        tight = _narrow(p, right, NARROW)
+        if best is None:
+            best = (p, half)
+            if tight < PINCH:  # the first (no shift) is open enough: nothing to settle
+                break
+        if t == (1, 1) and tight < PINCH_GAP:
+            best = (p, half)
+            break
+    p, half = best
+    return p, bounds(half)[2]
+
+
+SHIFTS = (0.0, 4.0, 8.0, 12.0, 16.0, 20.0)  # units the half is moved right, the least that opens the channel
+NARROW = 6.0      # white narrower than 2 * NARROW between the half and Д's foot
+PINCH = 250.0     # narrow white right of Д's right stem (units^2): over this the leg is near closing on Д's foot
+PINCH_GAP = 100.0  # ... and under this a shift opened it
+
+
+def _narrow(p, right, r):
+    """Area of p's white narrower than 2 r right of x = `right` (the channels between Ж's arms and Д's foot)."""
+    try:
+        w = intersect(difference(thin(embolden(p, r), r), embolden(p, 0.3)), rect(right - 2, -FAR, FAR, FAR))
+        return sum(abs(c.area) for c in components(w) if abs(c.area) >= 4)
+    except PathOpsError:
+        return 0.0
 
 
 def _iotified(n, yus):

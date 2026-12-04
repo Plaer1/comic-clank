@@ -23,6 +23,8 @@ BLOCK = range(0x300, 0x370)
 ALIAS = {0x340: "gravecomb", 0x341: "acutecomb", 0x343: "uni0313"}  # same shape and place: one glyph, two code points
 BELOW = 70   # clear space under the baseline / descender for a mark below
 LETTER = 0.55  # U+0363-036F: lowercase letters at this size
+WEDGE, FLAT = 1.17, 1.03  # l's stem at mid height over at the x-height: Dyslexic 1.3-1.4, Sans 1.06-1.08, Slab 1.00
+THIN = 1.0   # Dyslexic: the thin top of a small letter grows to this share of the accents' stroke (0.9 left ͩ Light Italic at 0.036)
 
 BIG = 5000
 
@@ -58,6 +60,23 @@ def put(p, bottom=None, top=None, cy=None, dx=0):
 
 
 CLEAR = 16  # units of white two parts of one mark keep, whatever the weight
+
+
+def _filled(c):
+    q = Path()
+    c.draw(q.getPen())
+    return q
+
+
+def _dot_apart(p, d):
+    """The small i (two contours, the dot over the stem), about to grow by d: the dot raised as far as
+    both pieces need to grow in full and stay CLEAR apart (0.25 of the growth kept the dot clear at
+    Bold: ͥ ink fell SemiBold -> Bold 0.928). Any other p is returned as it is."""
+    cs = sorted(clean(p).contours, key=lambda c: c.bounds[1])
+    if len(cs) != 2 or cs[1].bounds[1] <= cs[0].bounds[3]:
+        return p
+    lift = max(0.0, 2 * d + CLEAR - (cs[1].bounds[1] - cs[0].bounds[3]))
+    return union(_filled(cs[0]), translate(_filled(cs[1]), 0, lift))
 
 
 def _touch(a, b, gap=CLEAR):
@@ -101,12 +120,16 @@ def nest(a, b, away=None):
 def _open(p, d):
     """p grown by up to d: less where the full growth would close a counter or pinch an opening
     (a small m at Bold: three legs in one blob)."""
+    def legs(q):
+        _, y0, _, y1 = bounds(q)
+        return [len(stem_widths(q, y0 + f * (y1 - y0))) for f in (0.2, 0.3, 0.4)]
     base = clean(p)
-    t0 = topology.of_path(base)
+    t0, n0 = topology.of_path(base), legs(base)
     for k in (1.0, 0.7, 0.45, 0.25, 0.1):
         q = clean(embolden(base, d * k)) if d * k > 0 else base
         closed = clean(thin(embolden(q, 7), 7))                 # white under 14 units wide counts as closed
-        if topology.of_path(q) == t0 and abs(closed.area) < 1.03 * abs(q.area):
+        # grown shut altogether there is no opening left to pinch (m, Dyslexic Mono Bold): the legs must still be apart somewhere
+        if topology.of_path(q) == t0 and abs(closed.area) < 1.03 * abs(q.area) and any(a >= b for a, b in zip(legs(q), n0)):
             return q
     return base
 
@@ -139,7 +162,18 @@ def add_missing(gs, mono, italic):
     W, t = mx1 - mx0, my1 - my0          # the macron: the accents' bar and their stroke
     TOP = bounds(CIRC)[1]                # where the ink of a mark above starts
     cell = C.MONO_ADV if mono else gs["o"].adv
-    stem = max(stem_widths(remap(gs["l"].path, lambda x, y: (x - y * tan, y)), C.XH / 2) or [t])
+    ell = remap(gs["l"].path, lambda x, y: (x - y * tan, y))
+    stem = max(stem_widths(ell, C.XH / 2) or [t])
+    ltop = max(stem_widths(ell, bounds(up("x"))[3]) or [stem])  # l at the x-height: a wedge's thin top
+    ring = up("o")
+    ox = (bounds(ring)[0] + bounds(ring)[2]) / 2
+    horiz = min((c.bounds[3] - c.bounds[1] for c in intersect(ring, rect(ox - 1, -BIG, ox + 1, BIG)).contours), default=ltop)
+    wedge, lstem = stem > WEDGE * ltop, stem
+    if stem < FLAT * ltop:
+        # Slab: the accents keep Regular's weight from Regular up (slab.params), the letters grow on. The small
+        # letters are grown as at Regular, so they follow their letter (the growth fell with the stem: ink -2.5%
+        # a weight). The italic l measures 150.9 at Regular, hence the 1%.
+        lstem = min(stem, 1.01 * C.SLAB["stem"]["Regular"])
     oy = _mid(gs["uni0335"].path)[1] if "uni0335" in gs else C.XH / 2  # height of the stroke overlays
 
     def bar(w):
@@ -162,7 +196,10 @@ def add_missing(gs, mono, italic):
 
     def letter(name, ky=1.0):
         p = scale(up(name), LETTER, LETTER * ky)
-        return _open(p, max(0, (0.9 * t - LETTER * stem) / 2))
+        d = max(0, (0.9 * t - LETTER * lstem) / 2)
+        if wedge:  # Dyslexic: the thin top (and the o's thin top bar, ky smaller for z) grown up to the accents' stroke
+            d = max(d, (THIN * t - LETTER * min(ltop, ky * horiz)) / 2)
+        return _open(_dot_apart(p, d), d)
 
     def half(p, right):
         (cx, _), (x0, y0, x1, y1) = _mid(p), bounds(p)

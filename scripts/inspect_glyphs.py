@@ -19,7 +19,11 @@ What check looks for, and the bug each kind was added for:
     weight    ink that does not follow the weight axis like the family (light leftovers in Dyslexic Bold)
     spike     far more thin slivers than in the other weights (the wedge on Light Ѭ)
     slit      white under 8 units wide: a gap that is effectively closed (slots shut by weight, bite
-              marks, pinched joins), far more than in the other weights. units^2, pipeline.unweld.tight
+              marks, pinched joins), far more than in the other weights. units^2: the lower of
+              pipeline.unweld.narrow (only white a closing by 4 fills and no wider than 8: skia's rubbish
+              readings, white of a slit that is not there, do not count) and pipeline.unweld.tight (the
+              older reading, which can come out 0 where its second reading fails); where narrow has none and
+              tight is over 150 (skia's rubbish), the glyph is "unmeasured"
     crowded   white under 0.3 stem, far more than in the other weights: a list to look at, not a verdict
               (at Bold that is white under 30 to 55 units; tight heavy forms are the owner's design)
   Wrong in every style: a glyph is compared with Fira Code's drawing of the same character.
@@ -42,6 +46,7 @@ What check looks for, and the bug each kind was added for:
 import json
 import math
 import os
+import signal
 import sys
 import unicodedata
 from concurrent.futures import ProcessPoolExecutor
@@ -103,6 +108,9 @@ def _near(p, r=4):
     return False
 
 
+SPIKE_FLOOR = 0.035  # spike readings under this are never flagged
+
+
 def measure(items, italic, stem):
     """items: (name, pathops path, advance, unicodes). -> {name: measurements}."""
     out = {}
@@ -133,7 +141,12 @@ def measure(items, italic, stem):
         # inputs and return rubbish (an opening that "removes" 87% of w), so each is measured twice,
         # the second time a hair off and a little wider, and the smaller value counts.
         spike, slit = [], []
-        for k, (dx, dy) in ((1.0, (0.0, 0.0)), (1.06, (0.013, 0.007))):
+        # two readings that skia completes; the later offsets stand in when one of the first two fails, and are
+        # read too when both show a spike (skia's rubbish can come twice: Serif Dyslexic Mono uni030C read 0.551
+        # at 0.2 x 120.40468, -0.0004 at 0.2 x 120.4)
+        for k, (dx, dy) in ((1.0, (0.0, 0.0)), (1.06, (0.013, 0.007)), (1.03, (0.031, 0.017)), (1.09, (0.057, 0.029)), (1.12, (0.083, 0.041))):
+            if len(spike) >= 2 and min(spike) <= SPIKE_FLOOR:
+                break
             try:
                 qq = q if not dx else remap(q, lambda x, y: (x + dx, y + dy))
                 opened = embolden(thin(qq, 0.2 * k * stem), 0.2 * k * stem)
@@ -144,11 +157,18 @@ def measure(items, italic, stem):
                 slit.append(b)
             except pathops.PathOpsError:
                 pass
-        if len(spike) == 2:
+        if len(spike) >= 2:
             m["spike"], m["crowded"] = round(min(spike), 4), round(min(slit), 4)
-            t14 = unweld.tight(q)
-            if t14 is not None:
-                m["slit"] = round(t14)
+            # white narrower than a closing by 4 fills, skia's rubbish left out (narrow); tight, the older reading,
+            # can come out lower where its own second reading fails (Serif Dyslexic Mono Bold Italic Ж: 1,590 narrow,
+            # 0 tight), and that lower reading stands: a slit narrow shows is then left unflagged, as before
+            white, tight = unweld.narrow(q), unweld.tight(q)
+            if white is not None:
+                m["slit"] = round(min(white, tight) if tight is not None else white)
+            elif tight is not None and tight <= unweld.TIGHT_FLOOR:
+                m["slit"] = round(tight)
+            elif tight is not None:
+                m["skia"] = True  # no reading of the white skia can have got right: slit unknown
         else:
             m["skia"] = True
         try:
@@ -163,6 +183,30 @@ def measure(items, italic, stem):
     return out
 
 
+def measure_guarded(items, italic, stem, limit=60):
+    """measure, in a forked child with a time limit. skia can loop forever on one outline (Dyslexic Bold
+    Italic ἥ: SkOpSegment::moveNearby inside a boolean), and Python cannot interrupt it. A list that runs
+    over the limit is halved; a glyph that does alone is "unmeasured"."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        signal.alarm(limit)  # the default action ends the child
+        with os.fdopen(w, "w") as f:
+            json.dump(measure(items, italic, stem), f)
+        os._exit(0)
+    os.close(w)
+    with os.fdopen(r) as f:
+        text = f.read()
+    if os.waitpid(pid, 0)[1] == 0:
+        return json.loads(text)
+    if len(items) == 1:
+        name, _, adv, us = items[0]
+        return {name: dict(u=us[0], adv=adv, cat=unicodedata.category(chr(us[0])), skia=True)}
+    half, limit = len(items) // 2, max(8, limit // 2)
+    return {**measure_guarded(items[:half], italic, stem, limit), **measure_guarded(items[half:], italic, stem, limit)}
+
+
 def _stem(path_of_l):
     r = runs(path_of_l, [300])[0]
     return r[0][1] - r[0][0] if r else 60.0
@@ -175,7 +219,7 @@ def measure_style(stem_name):
     cache = OUT / f"{stem_name}.json"
     if cache.exists():
         got = json.loads(cache.read_text())
-        if got.get("stamp") == stamp and got.get("v") == 6:
+        if got.get("stamp") == stamp and got.get("v") == 8:
             return got
     font = ufoLib2.Font.open(d)
     italic = stem_name.endswith("Italic")
@@ -198,8 +242,9 @@ def measure_style(stem_name):
             t = topology.of_path(path(g.name))
             if t:
                 topo[g.name] = list(t)
-    got = dict(stamp=stamp, v=6, grid=grid, topo=topo, stem=stem, cap=bounds(path("H"))[3], xh=bounds(path("x"))[3],
-               glyphs=measure(((g.name, path(g.name), g.width, list(g.unicodes)) for g in font), italic, stem))
+    items = [(g.name, path(g.name), g.width, list(g.unicodes)) for g in font if g.unicodes]
+    got = dict(stamp=stamp, v=8, grid=grid, topo=topo, stem=stem, cap=bounds(path("H"))[3], xh=bounds(path("x"))[3],
+               glyphs={n: m for i in range(0, len(items), 60) for n, m in measure_guarded(items[i:i + 60], italic, stem).items()})
     OUT.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(got))
     return got
@@ -231,9 +276,22 @@ def _median(v):
 JOINED_BY_DESIGN = {"Kappa", "uni0136", "uni0137"}  # K is one piece here; the reference draws arm and stem apart
 
 
-# Comic Neue's own heights, not Fira's: superiors, ordinals, the tail of Q; its fractions (the italics
-# draw them standing on the baseline, the uprights hanging below it)
-NEUE_HEIGHTS = {0xB2, 0xB3, 0xB9, 0x2074, 0x51, 0x51A, 0xAA, 0xBA, 0xBC, 0xBD, 0xBE}
+# Glyphs without a code point drawn otherwise than Fira's glyph of the same name, on purpose and the same at every
+# weight (weightdep still compares their weights): the "(no code point)" kinds do not apply to them.
+BY_DESIGN = {
+    # comic ligatures are two letters side by side here (Fira joins them): the f, F, T, i, j, l, t keep their shapes
+    "f_i.liga.ss10", "f_j.liga.ss10", "f_l.liga.ss10", "f_t.liga.ss10", "F_l.liga.ss10", "T_l.liga.ss10",
+    "uni2406", "uni2415",  # ACK, NAK: the K is one piece here (compose._picture joins it, as our K is)
+    "uni2414",             # DC4: our 4 is closed (Comic Neue's): one hole more than Fira's
+    "shade",               # the checker fit to this family's line height (950 / -260 for Fira's 900 / -300): (9,30) vs (13,24)
+}
+# the proportional families only: www is three of our w here (Fira joins them); the mono families draw Fira's joined www
+BY_DESIGN_PROPORTIONAL = {"w_w_w.liga"}
+
+
+# Comic Neue's own heights, not Fira's: ordinals, the tail of Q; its fractions (the italics draw them
+# standing on the baseline, the uprights hanging below it). ¹²³⁴ are Fira's since the 2026-11-29 audit.
+NEUE_HEIGHTS = {0x51, 0x51A, 0xAA, 0xBA, 0xBC, 0xBD, 0xBE}
 
 
 def _squeezed(u):
@@ -244,9 +302,9 @@ def _squeezed(u):
 
 
 def _same_by_design(a, b):
-    """Pairs this family draws alike on purpose: t cedilla = t comma (as Comic Neue's italics),
+    """Pairs this family draws alike on purpose: T and t cedilla = T and t comma (as Comic Neue's italics),
     and Greek iota as the dotless i stick, with whatever marks they carry."""
-    if {a, b} == {0x163, 0x21B}:
+    if {a, b} in ({0x163, 0x21B}, {0x162, 0x21A}):
         return True
     base = {unicodedata.normalize("NFKD", chr(u))[0].replace("i", "ı").replace("і", "ı") for u in (a, b)}
     return base == {"ı", "ι"}
@@ -299,7 +357,7 @@ def judge(data, fira):
                     # gaps close and corners sharpen steadily with weight: a glitch is a jump against the
                     # weights next to it (both sides, or the one side an end weight has)
                     i = order_all.index(w)
-                    for kind, floor, least in (("spike", 0.035, 0.004), ("crowded", 0.03, 0.004), ("slit", unweld.TIGHT_FLOOR, 40)) \
+                    for kind, floor, least in (("spike", SPIKE_FLOOR, 0.004), ("crowded", 0.03, 0.004), ("slit", unweld.TIGHT_FLOOR, 40)) \
                             if m["cat"][0] in "LNMP" else ():  # symbols: outlines are thin by design
                         beside = [ms[x][kind] for x in order_all[max(0, i - 1):i] + order_all[i + 1:i + 2] if kind in ms[x]]
                         if kind in m and beside and m[kind] > floor and m[kind] > 2.5 * max(max(beside), least):
@@ -328,7 +386,7 @@ def judge(data, fira):
                 style, D = styles[w], data[styles[w]]
                 cmap = {m["u"]: (n, m) for n, m in G[w].items()}
                 for n, t in T[w].items():  # no code point reference: Fira's glyph of the same name
-                    if n in G[w] or n not in named:
+                    if n in G[w] or n not in named or n in BY_DESIGN or (n in BY_DESIGN_PROPORTIONAL and not f["mono"]):
                         continue
                     (a, b), (ra, rb) = t, named[n]
                     for kind, hit in (("welded", a < ra), ("broke apart", a > ra), ("new hole", b > rb), ("filled counter", b < rb)):
@@ -348,10 +406,11 @@ def judge(data, fira):
                     x0, _, x1, _ = m["ubox"] if f["mono"] else m["box"]
                     ch = chr(m["u"])
                     if f["mono"]:
-                        if m["adv"] not in (0, C.MONO_ADV):
+                        cell = C.MONO_ADV * (2 if unicodedata.east_asian_width(ch) in "WF" else 1)  # wide: two cells
+                        if m["adv"] not in (0, cell):
                             flag("width", style, n, f"={m['adv']}")
-                        if m["cat"][0] == "L" and (x0 < -45 or x1 > C.MONO_ADV + 45):
-                            flag("spill", style, n, f"({x0:.0f},{x1 - C.MONO_ADV:+.0f})")
+                        if m["cat"][0] == "L" and (x0 < -45 or x1 > cell + 45):
+                            flag("spill", style, n, f"({x0:.0f},{x1 - cell:+.0f})")
                     elif m["cat"] in ("Lu", "Lt"):
                         base = cmap.get(ord(unicodedata.normalize("NFKD", ch)[0]))
                         if base and base[0] != n and "ink" in base[1] and x0 < min(base[1]["box"][0], 0) - 30:

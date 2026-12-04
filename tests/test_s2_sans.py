@@ -216,3 +216,31 @@ def test_instanced_italic_eth_is_whole(w):
     p = core(w, True)["eth"].path
     assert topology.of_path(p) == (1, 1)
     assert holes(p) >= 0.6 * holes(core("Bold", True)["eth"].path)
+
+
+@pytest.mark.parametrize("it", [False, True])
+def test_ink_never_falls_with_weight(it):
+    """The flare leaves groups under 2.2 stems alone, and the stem grows faster than a quote: ’ ‘ “ ” ' and
+    ˇ.alt lost their flare at SemiBold or Bold and with it more ink than the weight added (Medium to SemiBold
+    0.97). A glyph that falls under sans.FLOOR of the weight below flares the groups Regular flares."""
+    ws = list(C.WEIGHTS)
+    sets = [core(w, it) for w in ws]
+    falls = {n: [ws[i + 1] for i in range(4) if sans.ink(sets[i + 1][n].path) < sans.FLOOR * sans.ink(sets[i][n].path)]
+             for n in sets[0] if not sans.is_empty(sets[0][n].path)}
+    assert not {n: v for n, v in falls.items() if v}
+    floored = set().union(*(s.floored for s in sets))
+    assert floored == (set() if it else {"quoteright", "quotedblright", "quoteleft", "quotedblleft", "quotesingle", "uni030C.alt"}), floored
+    for n in floored:  # drawn as at Regular: every group that flares there flares here
+        assert core("Regular", it).flared[n] == tuple(True for _ in core("Regular", it).flared[n]), n
+    if it:  # the instanced eth is redrawn from Regular with ink between the masters': under Bold's own (was 0.980)
+        eth = [sans.ink(s["eth"].path) for s in sets]
+        assert all(b > 1.03 * a for a, b in zip(eth, eth[1:])), eth
+
+
+def test_accented_letters_keep_flare_and_cone():
+    """The sideways growth is damped where it would weld two pieces. Bold Italic Á, its accent 0 units over the apex, had
+    none of it and Medium ď half: the accent stands off instead."""
+    for w, it, n, base in (("Bold", True, "Aacute", "A"), ("Bold", True, "Agrave", "A"), ("Medium", False, "dcaron", "d")):
+        gs = core(w, it)
+        body = max(sans.components(gs[n].path), key=lambda c: abs(c.area))
+        assert sans.ink(body) == pytest.approx(sans.ink(gs[base].path), rel=0.005), (w, n)

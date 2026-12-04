@@ -88,6 +88,8 @@ FAMILIES = {
     "SerifMono": dict(name="Comic Clank Serif Mono", mono=True, serif=True, dyslexic=False),
     "Dyslexic": dict(name="Comic Clank Dyslexic", mono=False, serif=False, dyslexic=True),
     "DyslexicMono": dict(name="Comic Clank Dyslexic Mono", mono=True, serif=False, dyslexic=True),
+    "SerifDyslexic": dict(name="Comic Clank Serif Dyslexic", mono=False, serif=True, dyslexic=True),
+    "SerifDyslexicMono": dict(name="Comic Clank Serif Dyslexic Mono", mono=True, serif=True, dyslexic=True),
     "Slab": dict(name="Comic Clank Slab", mono=False, serif=False, dyslexic=False, slab=True),
     "SlabSerif": dict(name="Comic Clank Slab Serif", mono=False, serif=True, dyslexic=False, slab=True),
 }

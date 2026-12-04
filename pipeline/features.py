@@ -21,11 +21,12 @@ from functools import lru_cache
 import glyphsLib
 from fontTools.ttLib import TTFont
 
-from . import compose, config as C, marks as M, unweld
+from . import compose, config as C, drawn as D, marks as M, unweld
 from .geom import bounds, is_empty, remap, translate
 from .glyphs import GlyphSet
 
 NEUE_GLYPHS = {False: C.NEUE_DIR / "ComicNeue_Roman.glyphs", True: C.NEUE_DIR / "ComicNeue_Italics.glyphs"}
+TF_FIGURES = "zero one two three four five six seven eight nine".split()  # zero.tf ...: Comic Neue's tabular figures
 
 
 def _gsub():
@@ -97,6 +98,11 @@ def fira_gsub_fea() -> str:
     for i in order:
         out += [f"lookup {name(i)} {{"] + ["  " + r for r in _rules(L[i], name)] + [f"}} {name(i)};"]
     # Feature blocks: per script/language, the exact lookup list Fira has there.
+    # Stylistic sets keep Fira's own names (ss01 "Sans serif lowercase r" ...): its FeatureParams.
+    ui = TTFont(C.FIRA_VF)["name"]
+    ss_names = {fr.FeatureTag: ui.getDebugName(fr.Feature.FeatureParams.UINameID)
+                for fr in g.FeatureList.FeatureRecord if hasattr(fr.Feature.FeatureParams, "UINameID")}
+    assert not any(c in s for s in ss_names.values() for c in '"\\'), ss_names  # no escapes in fea strings
     feats = {}
     for sr in _scripts(g):
         langs = [("dflt", sr.Script.DefaultLangSys)] + [(r.LangSysTag.strip(), r.LangSys) for r in sr.Script.LangSysRecord]
@@ -106,6 +112,8 @@ def fira_gsub_fea() -> str:
                 feats.setdefault(fr.FeatureTag, {}).setdefault((sr.ScriptTag, lt), []).extend(fr.Feature.LookupListIndex)
     for tag, by_ls in feats.items():
         out.append(f"feature {tag} {{")
+        if tag in ss_names:
+            out.append(f'  featureNames {{ name "{ss_names[tag]}"; }};')
         if tag == "aalt":  # feaLib's aalt takes rules directly, not lookup references
             out += ["  " + r for i in sorted(aalt) for r in _rules(L[i], name)]
         else:
@@ -270,6 +278,10 @@ def mark_features(gs, mono, italic, drawn=None):
     fea, mkmk = [], []
     for c, ms in marks.items():
         fea += [f"markClass {n} {anchor(p)} @MC_{c};" for n, (p, _) in ms.items()]
+    # an ink-less combining mark (U+034F grapheme joiner) attaches to nothing, but GDEF must class it
+    # as a mark: feaLib classes every markClass glyph, used or not
+    fea += [f"markClass {n} <anchor 0 0> @MC_inkless;" for n, g in gs.items() if is_empty(g.path) and not g.adv
+            and any(unicodedata.category(chr(u)) in ("Mn", "Me") for u in g.unicodes)]
     for c in marks:
         fea += [f"lookup mark_{c} {{"] + [f"  pos base {n} {anchor(p)} mark @MC_{c};" for n, p in bases[c].items()]
         fea += [f"}} mark_{c};"]
@@ -293,11 +305,24 @@ def mark_features(gs, mono, italic, drawn=None):
 def features_for(gs, family, weight="Regular", italic=False):
     gs = unweld.at_open(gs, family, weight, italic)  # here: the one place every family passes last, after its weight stages
     gs, drawn = M.add_missing(gs, C.FAMILIES[family]["mono"], italic)  # all of U+0300-036F
+    gs, more = D.add(gs, family, weight, italic)  # the rest of the owner's test text: pipeline/drawn
+    drawn = {**drawn, **more}
     out = GlyphSet(gs).copy_meta(gs)
     moved, mark_fea = mark_features(gs, C.FAMILIES[family]["mono"], italic, drawn)
     out.update(moved)
-    out.fea = fira_gsub_fea() + mark_fea
+    fea, hy = fira_gsub_fea(), "  sub hyphen by hyphen.case;\n"
+    # ‐ ‑ (pipeline/drawn) take the hyphen's case form, in the hyphen's own lookup
+    more = "".join(f"  sub {n} by hyphen.case;\n" for n in ("uni2010", "uni2011") if n in gs)
+    assert not more or hy in fea, "Fira's case lookup no longer maps hyphen"
+    out.fea = fea.replace(hy, hy + more, 1) + mark_fea
     if not C.FAMILIES[family]["mono"]:
+        # tnum: Fira's maps the figure space only (every Fira figure is tabular); Comic Neue's .tf
+        # figures are the tabular ones here. The monos' figures are one width already.
+        tf = [f"    sub {d} by {d}.tf;" for d in TF_FIGURES if d in gs and f"{d}.tf" in gs]
+        if tf:
+            out.fea += "feature tnum {\n" + "\n".join(tf) + "\n} tnum;\n"
+        if "uni2007.tf" in out and "zero.tf" in out:  # tnum's figure space: as wide as the tabular figures
+            out["uni2007.tf"] = out["uni2007.tf"].with_(adv=out["zero.tf"].adv)  # final here, Slab's too
         names = {n: m for n, m in gs.neue_names.items() if m in gs}
         kerning, groups = neue_kerning(weight, italic, names)
         out.groups.update(groups)

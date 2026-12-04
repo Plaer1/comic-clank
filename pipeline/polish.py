@@ -33,7 +33,7 @@ from pathops import PathOp
 
 from . import config as C
 from .comicify import EXEMPT_RANGES  # public constant, read-only: the S3 exempt unicode ranges
-from .geom import Path, bounds, clean, is_empty
+from .geom import Path, bounds, clean, is_empty, translate
 
 # ---- thresholds (font units, UPM 1000) ----
 TOL_TRUE = 0.9      # fit: hard cap on distance from the source outline, grid shift included
@@ -868,7 +868,17 @@ def _xor(a, b):
     x = abs(a.area) + abs(b.area) - 2 * abs(pathops.op(a, b, PathOp.INTERSECTION).area)
     if x > MAX_XOR * abs(a.area):
         x = min(x, abs(pathops.op(a, b, PathOp.DIFFERENCE).area) + abs(pathops.op(b, a, PathOp.DIFFERENCE).area))
-    return x
+    for dx, dy in ((0.011, 0.007), (-0.009, 0.013)):  # a hair off, no edge lies on another (Slab Bold н: 0.6 of its area)
+        if x <= MAX_XOR * abs(a.area):
+            break
+        c = translate(b, dx, dy)
+        for o in (lambda: abs(a.area) + abs(c.area) - 2 * abs(pathops.op(a, c, PathOp.INTERSECTION).area),
+                  lambda: abs(pathops.op(a, c, PathOp.DIFFERENCE).area) + abs(pathops.op(c, a, PathOp.DIFFERENCE).area)):
+            try:
+                x = min(x, abs(o()))
+            except pathops.PathOpsError:
+                pass
+    return abs(x)
 
 
 def _signs(p):
